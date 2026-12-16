@@ -16,8 +16,8 @@ describe() {
       echo "Kilo Code — OpenCode-fork CLI. Keyless gateway (~200 req/hr) + rotating free models; BYOK. CLI + IDE." ;;
     freebuff)
       echo "Freebuff — ad-funded agent. ~5 h/day in India (30 h in 24 countries), DeepSeek V4.1 Flash. CLI + desktop + web." ;;
-    omp)
-      echo "oh-my-pi (omp) — terminal agent with LSP/debugger wired in. Pair it with free API keys (Groq/NVIDIA/etc.) via ~/.omp/.env." ;;
+    pi)
+      echo "Pi — lightweight coding agent CLI wired to freellmapi (~/.pi/agent/models.json)." ;;
     *)
       echo "Unknown agent: $1" ;;
   esac

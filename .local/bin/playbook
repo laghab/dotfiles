@@ -1,2 +1,0 @@
-#!/usr/bin/env bash
-exec bun /home/raghav/.omp/playbook/playbook.ts "$@"
