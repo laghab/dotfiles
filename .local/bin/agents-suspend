@@ -1,0 +1,19 @@
+#!/bin/sh
+# Suspend only once no AI agent is working, the arb dry-run is stopped and the laptop
+# is on battery. Started by the Noctalia idle behavior; killed on resume (user activity).
+# Waits while any Claude session is busy, the dry-run runs, or the battery is not discharging.
+busy() {
+  pgrep -f '(^|/)node dryrun\.js$' >/dev/null && return 0
+  s=$(cat /sys/class/power_supply/BAT0/status 2>/dev/null)
+  [ -n "$s" ] && [ "$s" != "Discharging" ] && return 0
+  for f in "$HOME"/.claude/sessions/*.json; do
+    [ -e "$f" ] || continue
+    pid=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$f" | head -1)
+    kill -0 "$pid" 2>/dev/null || continue
+    grep -q '"status":"busy"' "$f" && return 0
+  done
+  pgrep -x codex >/dev/null && [ "$(ps -o %cpu= -C codex | awk '{s+=$1} END{print int(s)}')" -ge 5 ] && return 0
+  return 1
+}
+while busy; do sleep 30; done
+exec systemctl suspend

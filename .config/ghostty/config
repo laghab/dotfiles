@@ -1,0 +1,5 @@
+theme = /home/raghav/.cache/wal/colors-ghostty
+custom-shader = shaders/cursor_warp.glsl
+font-family = "JetBrains Mono"
+#background-opacity = 0.65
+#ssh-terminfo-mode = xterm-256color

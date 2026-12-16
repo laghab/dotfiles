@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""TUI fan/temp monitor for asusctl-managed ASUS laptops.
+
+Since this laptop's firmware doesn't expose custom fan curves (no
+xyz.ljones.FanCurves D-Bus interface), "increasing/decreasing" fan
+speed means cycling the asusctl thermal profile (Quiet < Balanced <
+Performance), which biases how aggressively the EC ramps fans.
+"""
+import curses
+import glob
+import subprocess
+import time
+
+PROFILES = ["Quiet", "Balanced", "Performance"]
+AUTO_PROFILE = "Balanced"
+
+CPU_FAN_PATH = "/sys/class/hwmon/hwmon7/fan1_input"
+GPU_FAN_PATH = "/sys/class/hwmon/hwmon7/fan2_input"
+CPU_TEMP_PATH = "/sys/class/hwmon/hwmon8/temp1_input"
+
+
+def _resolve_hwmon():
+    """Re-resolve hwmon paths by name in case numbering shifts across boots."""
+    global CPU_FAN_PATH, GPU_FAN_PATH, CPU_TEMP_PATH
+    for name_path in glob.glob("/sys/class/hwmon/hwmon*/name"):
+        try:
+            name = open(name_path).read().strip()
+        except OSError:
+            continue
+        base = name_path[: -len("name")]
+        if name == "asus":
+            if glob.glob(base + "fan1_input"):
+                CPU_FAN_PATH = base + "fan1_input"
+            if glob.glob(base + "fan2_input"):
+                GPU_FAN_PATH = base + "fan2_input"
+        elif name == "coretemp":
+            CPU_TEMP_PATH = base + "temp1_input"
+
+
+def read_int(path):
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def read_fan_rpm(path):
+    v = read_int(path)
+    return v if v is not None else 0
+
+
+def read_cpu_temp_c():
+    v = read_int(CPU_TEMP_PATH)
+    return v / 1000.0 if v is not None else None
+
+
+def get_power_source():
+    v = read_int("/sys/class/power_supply/AC0/online") or read_int(
+        "/sys/class/power_supply/ADP1/online"
+    )
+    return "AC" if v == 1 else "Battery"
+
+
+def get_active_profile():
+    out = subprocess.run(
+        ["asusctl", "profile", "get"], capture_output=True, text=True
+    ).stdout
+    for line in out.splitlines():
+        if line.startswith("Active profile:"):
+            return line.split(":", 1)[1].strip()
+    return "?"
+
+
+def set_profile(name):
+    subprocess.run(
+        ["asusctl", "profile", "set", name], capture_output=True, text=True
+    )
+
+
+def draw(stdscr):
+    curses.curs_set(0)
+    stdscr.nodelay(True)
+    stdscr.timeout(1000)
+
+    _resolve_hwmon()
+
+    while True:
+        cpu_fan = read_fan_rpm(CPU_FAN_PATH)
+        gpu_fan = read_fan_rpm(GPU_FAN_PATH)
+        cpu_temp = read_cpu_temp_c()
+        power = get_power_source()
+        profile = get_active_profile()
+
+        stdscr.erase()
+        h, w = stdscr.getmaxyx()
+
+        title = " fanmon — ASUS fan/temp monitor "
+        stdscr.addstr(0, max(0, (w - len(title)) // 2), title, curses.A_BOLD)
+
+        row = 2
+        stdscr.addstr(row, 2, f"Power source : {power}")
+        row += 1
+        stdscr.addstr(row, 2, f"Active profile: {profile}", curses.A_BOLD)
+        row += 2
+
+        temp_str = f"{cpu_temp:.1f} C" if cpu_temp is not None else "n/a"
+        stdscr.addstr(row, 2, f"CPU temp     : {temp_str}")
+        row += 1
+        stdscr.addstr(row, 2, f"CPU fan      : {cpu_fan} RPM")
+        row += 1
+        stdscr.addstr(row, 2, f"GPU fan      : {gpu_fan} RPM")
+        row += 2
+
+        try:
+            idx = PROFILES.index(profile)
+        except ValueError:
+            idx = -1
+        bar = "  ".join(
+            (f"[{p}]" if i == idx else p) for i, p in enumerate(PROFILES)
+        )
+        stdscr.addstr(row, 2, bar)
+        row += 2
+
+        stdscr.addstr(row, 2, "k / +  increase fan aggressiveness")
+        row += 1
+        stdscr.addstr(row, 2, "j / -  decrease fan aggressiveness")
+        row += 1
+        stdscr.addstr(row, 2, "a      auto (balanced, dynamic)")
+        row += 1
+        stdscr.addstr(row, 2, "q      quit")
+
+        stdscr.refresh()
+
+        try:
+            c = stdscr.getch()
+        except curses.error:
+            c = -1
+
+        if c in (ord("q"), ord("Q")):
+            break
+        elif c in (ord("k"), ord("K"), ord("+"), curses.KEY_UP):
+            idx = PROFILES.index(profile) if profile in PROFILES else 1
+            idx = min(idx + 1, len(PROFILES) - 1)
+            set_profile(PROFILES[idx])
+        elif c in (ord("j"), ord("J"), ord("-"), curses.KEY_DOWN):
+            idx = PROFILES.index(profile) if profile in PROFILES else 1
+            idx = max(idx - 1, 0)
+            set_profile(PROFILES[idx])
+        elif c in (ord("a"), ord("A")):
+            set_profile(AUTO_PROFILE)
+
+
+def main():
+    curses.wrapper(draw)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,32 @@
+#!/bin/sh
+# Toggle mic mute on F9 (XF86AudioMicMute in ~/.config/niri/config.kdl).
+#
+# Muted state is applied to BOTH the default source and the hardware
+# Digital Mic (Mic1). The default source here is the virtual
+# echo-cancel-source (see ~/.config/pipewire/pipewire.conf.d/99-virtual-mic.conf),
+# whose source_master is Mic1 -- but muting the virtual source alone never
+# touches ALSA, so the F9 LED (platform::micmute, trigger=audio-micmute)
+# stayed dark. snd_ctl_led only watches the hardware capture switch
+# (Dmic0), so Mic1 must be muted for the LED to light.
+#
+# State is derived from the hardware mic, so a desync (virtual source
+# muted from a UI while Mic1 is live) heals on the next F9 press.
+
+HW="alsa_input.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Mic1__source"
+
+if pactl get-source-mute "$HW" >/dev/null 2>&1; then
+    if [ "$(pactl get-source-mute "$HW")" = "Mute: yes" ]; then
+        target=0
+    else
+        target=1
+    fi
+    pactl set-source-mute "$HW" "$target"
+else
+    # Hardware mic not present (e.g. renamed/removed): flip default only.
+    pactl set-source-mute @DEFAULT_SOURCE@ toggle
+    exit 0
+fi
+
+# @DEFAULT_SOURCE@ resolves to echo-cancel-source normally; if it ever
+# becomes the hardware mic itself, setting it again to $target is a no-op.
+pactl set-source-mute @DEFAULT_SOURCE@ "$target"

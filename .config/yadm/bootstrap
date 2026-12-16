@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# yadm bootstrap - runs after yadm clone + decrypt
+set -euo pipefail
+
+echo "🔧 Running yadm bootstrap..."
+
+# Ensure directories exist
+mkdir -p ~/.config/niri ~/.config/noctalia ~/.config/kitty ~/.config/ghostty \
+         ~/.config/atuin ~/.config/gh ~/.config/git ~/.local/bin
+
+# Install packages from manifest (requires paru)
+if command -v paru &>/dev/null; then
+    echo "📦 Installing packages from pkglist..."
+    if [[ -f ~/pkglist-explicit.txt ]]; then
+        paru -S --needed --noconfirm $(cat ~/pkglist-explicit.txt)
+    fi
+else
+    echo "⚠️  paru not found - install manually: git clone https://aur.archlinux.org/paru-bin.git && cd paru-bin && makepkg -si"
+fi
+
+# Restore rustup targets if needed
+if command -v rustup &>/dev/null; then
+    echo "🦀 Restoring Rust targets..."
+    rustup target add aarch64-linux-android i686-linux-android x86_64-linux-android 2>/dev/null || true
+fi
+
+# npm globals
+if command -v npm &>/dev/null; then
+    echo "📦 Installing npm globals..."
+    npm install -g @21st-dev/cli @astryxdesign/cli vercel freebuff 2>/dev/null || true
+fi
+
+# uv tools
+if command -v uv &>/dev/null; then
+    echo "🐍 Installing uv tools..."
+    uv tool install yt-dlp 2>/dev/null || true
+fi
+
+# pip user packages (the ones not in repo packages)
+if command -v pip &>/dev/null; then
+    echo "🐍 Installing pip user packages..."
+    pip install --user openai jiter httpx2 httpcore2 youtube-transcript-api 2>/dev/null || true
+fi
+
+# Make scripts executable
+chmod +x ~/.local/bin/* 2>/dev/null || true
+
+echo "✅ Bootstrap complete"
+echo ""
+echo "📋 Manual steps still needed:"
+echo "  1. Restore crypto keys: ~/.ssh/, ~/.gnupg/, ~/.config/handy-android/release.jks"
+echo "  2. gh auth login"
+echo "  3. Brave Sync or re-enter passwords"
+echo "  4. Discord login"
+echo "  5. Zoho Mail MCP re-auth (in jobs repo)"
+echo "  6. Syncthing device pairing"

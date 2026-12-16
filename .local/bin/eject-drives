@@ -1,0 +1,36 @@
+#!/bin/sh
+# Safely eject every USB drive: finish pending writes, unmount all of its
+# partitions, then power it off (spins down hard drives) so it's safe to unplug.
+# Bound to Mod+Shift+X in ~/.config/niri/config.kdl
+
+sync
+
+disks=$(lsblk -dnpo NAME,TRAN | awk '$2 == "usb" { print $1 }')
+if [ -z "$disks" ]; then
+    notify-send -i drive-removable-media "Eject" "No USB drives connected."
+    exit 0
+fi
+
+ejected=""
+failed=""
+for disk in $disks; do
+    name=$(lsblk -dno MODEL "$disk" | sed 's/ *$//')
+    ok=1
+    for part in $(lsblk -lnpo NAME,MOUNTPOINT "$disk" | awk 'NF >= 2 { print $1 }'); do
+        udisksctl unmount -b "$part" >/dev/null 2>&1 || ok=0
+    done
+    if [ "$ok" = 1 ] && udisksctl power-off -b "$disk" >/dev/null 2>&1; then
+        ejected="$ejected\n• ${name:-$disk}"
+    else
+        failed="$failed\n• ${name:-$disk}"
+    fi
+done
+
+if [ -n "$ejected" ]; then
+    notify-send -i drive-removable-media "Safe to unplug ✅" "$(printf "$ejected" | sed 1d)"
+fi
+if [ -n "$failed" ]; then
+    notify-send -u critical -i dialog-warning "Can't eject — drive is busy ⚠️" \
+        "$(printf "$failed" | sed 1d)\nClose any files or windows using it, then try again. Do NOT unplug yet."
+    exit 1
+fi

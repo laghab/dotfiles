@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+import curses
+import glob
+import time
+
+POWER_DIR = "/sys/class/power_supply"
+POLL_INTERVAL = 1.0
+
+SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+SPINNER_INTERVAL = 0.08
+
+# Claude-Code-ish warm gradient for the spinner/accent (256-color ramp).
+GRADIENT_256 = [216, 215, 214, 208, 209, 210, 211, 212, 213, 214]
+
+
+def read_str(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def read_int(path):
+    v = read_str(path)
+    if v is None:
+        return None
+    try:
+        return int(v)
+    except ValueError:
+        return None
+
+
+def power_supplies():
+    return sorted(glob.glob(POWER_DIR + "/*"))
+
+
+def batt_dirs():
+    return sorted(glob.glob(POWER_DIR + "/BAT*"))
+
+
+def ac_online():
+    for d in power_supplies():
+        name = d.rsplit("/", 1)[1]
+        if name.startswith("BAT"):
+            continue
+        typ = read_str(d + "/type")
+        if typ in ("Mains", "USB", "ucsi-source-psy") or name.startswith("AC") or name.startswith("ucsi"):
+            online = read_int(d + "/online")
+            if online == 1:
+                return True
+    return False
+
+
+class BatteryReading:
+    __slots__ = (
+        "name", "status", "capacity", "capacity_level",
+        "power_w", "voltage_v", "current_a",
+        "energy_now", "energy_full", "energy_full_design",
+        "charge_now", "charge_full", "charge_full_design",
+        "cycle_count", "model_name", "technology",
+    )
+
+    def __init__(self, d):
+        self.name = d.rsplit("/", 1)[1]
+        self.status = read_str(d + "/status") or "Unknown"
+        self.capacity = read_int(d + "/capacity")
+        self.capacity_level = read_str(d + "/capacity_level")
+        self.model_name = read_str(d + "/model_name")
+        self.technology = read_str(d + "/technology")
+        self.cycle_count = read_int(d + "/cycle_count")
+
+        pnow = read_int(d + "/power_now")           # microWatts
+        vnow = read_int(d + "/voltage_now")          # microVolts
+        cnow = read_int(d + "/current_now")          # microAmps
+
+        # Some drivers only expose energy_*/charge_* (µWh / µAh), not power_now.
+        self.energy_now = read_int(d + "/energy_now")
+        self.energy_full = read_int(d + "/energy_full")
+        self.energy_full_design = read_int(d + "/energy_full_design")
+        self.charge_now = read_int(d + "/charge_now")
+        self.charge_full = read_int(d + "/charge_full")
+        self.charge_full_design = read_int(d + "/charge_full_design")
+
+        self.voltage_v = vnow / 1_000_000 if vnow is not None else None
+
+        # power_now/current_now report unsigned magnitudes in sysfs; sign them
+        # by status so discharging reads negative (power leaving the battery).
+        sign = -1 if self.status == "Discharging" else 1
+
+        if pnow is not None:
+            self.power_w = sign * pnow / 1_000_000
+        elif vnow is not None and cnow is not None:
+            self.power_w = sign * (vnow / 1_000_000) * (cnow / 1_000_000)
+        else:
+            self.power_w = None
+
+        if cnow is not None:
+            self.current_a = sign * cnow / 1_000_000
+        elif self.power_w is not None and self.voltage_v:
+            self.current_a = self.power_w / self.voltage_v
+        else:
+            self.current_a = None
+
+    @property
+    def health_pct(self):
+        if self.energy_full and self.energy_full_design:
+            return 100 * self.energy_full / self.energy_full_design
+        if self.charge_full and self.charge_full_design:
+            return 100 * self.charge_full / self.charge_full_design
+        return None
+
+    def time_remaining_s(self):
+        """Seconds to empty (discharging) or full (charging), or None."""
+        if not self.power_w:
+            return None
+        rate = abs(self.power_w)
+        if self.status == "Discharging":
+            if self.energy_now is not None:
+                return 3600 * (self.energy_now / 1_000_000) / rate
+            if self.charge_now is not None and self.voltage_v:
+                return 3600 * (self.charge_now / 1_000_000 * self.voltage_v) / rate
+        elif self.status == "Charging":
+            if self.energy_now is not None and self.energy_full is not None:
+                remaining_wh = (self.energy_full - self.energy_now) / 1_000_000
+                return 3600 * remaining_wh / rate
+            if self.charge_now is not None and self.charge_full is not None and self.voltage_v:
+                remaining_wh = (self.charge_full - self.charge_now) / 1_000_000 * self.voltage_v
+                return 3600 * remaining_wh / rate
+        return None
+
+
+def fmt_hms(seconds):
+    if seconds is None or seconds < 0:
+        return "n/a"
+    total_min = int(seconds // 60)
+    h, m = divmod(total_min, 60)
+    return f"{h}h {m:02d}m"
+
+
+def fmt_watts(w):
+    return "n/a" if w is None else f"{w:+6.2f} W"
+
+
+def fmt_volts(v):
+    return "n/a" if v is None else f"{v:5.2f} V"
+
+
+def fmt_amps(a):
+    return "n/a" if a is None else f"{a:+6.3f} A"
+
+
+def status_attr(status):
+    if status == "Charging":
+        return curses.color_pair(1)
+    if status == "Discharging":
+        return curses.color_pair(2)
+    if status == "Full":
+        return curses.color_pair(3)
+    return curses.A_NORMAL
+
+
+def draw_bar(stdscr, y, x, width, frac, attr):
+    frac = 0.0 if frac is None else max(0.0, min(1.0, frac))
+    filled = int(round(width * frac))
+    try:
+        stdscr.addstr(y, x, "[", curses.A_DIM)
+        stdscr.addstr(y, x + 1, "#" * filled, attr)
+        stdscr.addstr(y, x + 1 + filled, "-" * (width - filled), curses.A_DIM)
+        stdscr.addstr(y, x + 1 + width, "]", curses.A_DIM)
+    except curses.error:
+        pass
+
+
+def safe_addstr(stdscr, y, x, s, attr=curses.A_NORMAL):
+    h, w = stdscr.getmaxyx()
+    if y < 0 or y >= h or x >= w:
+        return
+    try:
+        stdscr.addstr(y, x, s[: max(0, w - x)], attr)
+    except curses.error:
+        pass
+
+
+HAS_256 = False
+GRADIENT_PAIR_BASE = 20  # pair ids 20..29 reserved for the gradient ramp
+
+
+def init_colors():
+    global HAS_256
+    if not curses.has_colors():
+        return
+    curses.start_color()
+    curses.use_default_colors()
+    curses.init_pair(1, curses.COLOR_GREEN, -1)   # charging
+    curses.init_pair(2, curses.COLOR_YELLOW, -1)  # discharging
+    curses.init_pair(3, curses.COLOR_CYAN, -1)    # full
+    curses.init_pair(4, curses.COLOR_RED, -1)     # low battery
+    curses.init_pair(5, curses.COLOR_MAGENTA, -1)  # accent
+
+    HAS_256 = curses.COLORS >= 256
+    if HAS_256:
+        for i, color in enumerate(GRADIENT_256):
+            curses.init_pair(GRADIENT_PAIR_BASE + i, color, -1)
+
+
+def gradient_attr(i):
+    if HAS_256:
+        return curses.color_pair(GRADIENT_PAIR_BASE + (i % len(GRADIENT_256)))
+    return curses.color_pair(5) | curses.A_BOLD
+
+
+def draw(stdscr, paused, history, tick):
+    stdscr.erase()
+    h, w = stdscr.getmaxyx()
+
+    title = "BATTRATE"
+    title_x = max(0, (w - len(title)) // 2)
+    safe_addstr(stdscr, 0, title_x, title, curses.A_BOLD)
+
+    if not paused:
+        frame = SPINNER_FRAMES[int(tick / SPINNER_INTERVAL) % len(SPINNER_FRAMES)]
+        grad = gradient_attr(int(tick / SPINNER_INTERVAL))
+        safe_addstr(stdscr, 0, title_x - 2, frame, grad | curses.A_BOLD)
+        safe_addstr(stdscr, 0, title_x + len(title) + 1, frame, grad | curses.A_BOLD)
+
+    ac = "AC: connected" if ac_online() else "AC: on battery"
+    safe_addstr(stdscr, 0, max(0, w - len(ac) - 1), ac, curses.A_DIM)
+
+    if h < 4:
+        safe_addstr(stdscr, min(h - 1, 1), 0, "window too small", curses.A_DIM)
+        stdscr.refresh()
+        return
+
+    dirs = batt_dirs()
+    if not dirs:
+        safe_addstr(stdscr, 2, 2, "No battery found under " + POWER_DIR)
+        stdscr.refresh()
+        return
+
+    row = 2
+    for d in dirs:
+        b = BatteryReading(d)
+        attr = status_attr(b.status)
+
+        header = f"{b.name}"
+        if b.model_name:
+            header += f"  ({b.model_name})"
+        safe_addstr(stdscr, row, 2, header, curses.A_BOLD)
+        row += 1
+
+        cap_attr = curses.color_pair(4) if (b.capacity is not None and b.capacity <= 15
+                                             and b.status == "Discharging") else attr
+        cap_label = f"{b.capacity}%" if b.capacity is not None else "n/a"
+        pulse = "●" if (b.status in ("Charging", "Discharging") and not paused
+                         and int(tick / 0.5) % 2 == 0) else "○"
+        safe_addstr(stdscr, row, 4, f"{pulse} Status     : {b.status:<12} {cap_label}", cap_attr)
+        row += 1
+
+        bar_width = max(10, min(40, w - 30))
+        draw_bar(stdscr, row, 4, bar_width, (b.capacity or 0) / 100, cap_attr)
+        row += 1
+
+        rate_label = "Power draw   " if b.status == "Discharging" else "Charge rate  "
+        safe_addstr(stdscr, row, 4, f"{rate_label}: {fmt_watts(b.power_w)}", attr)
+        row += 1
+        safe_addstr(stdscr, row, 4, f"Voltage      : {fmt_volts(b.voltage_v)}")
+        row += 1
+        safe_addstr(stdscr, row, 4, f"Current      : {fmt_amps(b.current_a)}")
+        row += 1
+
+        if b.status == "Discharging":
+            safe_addstr(stdscr, row, 4, f"Time to empty: {fmt_hms(b.time_remaining_s())}")
+            row += 1
+        elif b.status == "Charging":
+            safe_addstr(stdscr, row, 4, f"Time to full : {fmt_hms(b.time_remaining_s())}")
+            row += 1
+
+        health = b.health_pct
+        if health is not None:
+            safe_addstr(stdscr, row, 4, f"Health       : {health:5.1f}%")
+            row += 1
+        if b.cycle_count:
+            safe_addstr(stdscr, row, 4, f"Cycles       : {b.cycle_count}")
+            row += 1
+
+        hist = history.get(b.name, [])
+        if len(hist) >= 2:
+            safe_addstr(stdscr, row, 4, "Power trend (W)  + charging / - discharging", curses.A_DIM)
+            row += 1
+            graph_w = max(10, min((len(hist) + 1) // 2, w - 8))
+            graph_h = 5
+            row = draw_braille_graph(stdscr, row, 4, graph_w, graph_h, hist, attr)
+
+        row += 1  # blank line between batteries
+
+    footer = "q: quit   p: pause/resume   " + ("[PAUSED]" if paused else "")
+    safe_addstr(stdscr, h - 1, 0, footer, curses.A_DIM)
+    stdscr.refresh()
+
+
+SPARK_CHARS = " ▁▂▃▄▅▆▇█"
+
+
+def sparkline(values):
+    lo, hi = min(values), max(values)
+    if hi - lo < 1e-9:
+        return SPARK_CHARS[4] * len(values)
+    out = []
+    for v in values:
+        idx = int((v - lo) / (hi - lo) * (len(SPARK_CHARS) - 1))
+        out.append(SPARK_CHARS[idx])
+    return "".join(out)
+
+
+# Braille dot bit layout (per Unicode braille cell), 2 cols x 4 rows:
+#   col0 col1
+#   0x01 0x08   row 0 (top)
+#   0x02 0x10   row 1
+#   0x04 0x20   row 2
+#   0x08... -> actually dots 7/8 use 0x40/0x80 for row 3
+BRAILLE_BASE = 0x2800
+DOT_BITS = [
+    [0x01, 0x08],  # row 0
+    [0x02, 0x10],  # row 1
+    [0x04, 0x20],  # row 2
+    [0x40, 0x80],  # row 3
+]
+
+
+def draw_braille_graph(stdscr, y, x, width, height, values, attr, zero_attr=None):
+    """btop-style smooth braille line/area graph. width/height are in character
+    cells; each cell holds a 2x4 sub-grid of dots (so height*4 vertical steps,
+    width*2 horizontal steps). Draws a filled area from the baseline (0, or
+    min if all-positive) up/down to each sample, connecting points with a line.
+    Returns the next free row.
+    """
+    samples = values[-(width * 2):]
+    if len(samples) < 2:
+        samples = samples * 2
+
+    lo, hi = min(samples), max(samples)
+    if lo > 0:
+        lo = 0.0  # anchor baseline at zero when always charging (positive)
+    if hi < 0:
+        hi = 0.0  # anchor baseline at zero when always discharging (negative)
+    span = hi - lo if hi - lo > 1e-9 else 1.0
+
+    rows = height * 4
+    # Resample/interpolate samples onto width*2 dot-columns for a smooth line.
+    n_dots = width * 2
+    dot_cols = []
+    for i in range(n_dots):
+        src_pos = i * (len(samples) - 1) / max(1, n_dots - 1)
+        lo_i = int(src_pos)
+        hi_i = min(lo_i + 1, len(samples) - 1)
+        frac = src_pos - lo_i
+        v = samples[lo_i] * (1 - frac) + samples[hi_i] * frac
+        dot_cols.append(v)
+
+    zero_row = int(round((0 - lo) / span * (rows - 1)))
+
+    # For each dot-column compute which dot-row the line sits on, then fill
+    # from the zero baseline to that row (area fill), matching btop's style.
+    grid = [[False] * n_dots for _ in range(rows)]
+    for col, v in enumerate(dot_cols):
+        val_row = int(round((v - lo) / span * (rows - 1)))
+        val_row = max(0, min(rows - 1, val_row))
+        r0, r1 = sorted((val_row, zero_row))
+        for r in range(r0, r1 + 1):
+            grid[r][col] = True
+
+    for row_i in range(height):
+        line = []
+        attrs = []
+        for col_i in range(width):
+            cell = BRAILLE_BASE
+            any_set = False
+            for sub_r in range(4):
+                grid_r = rows - 1 - (row_i * 4 + sub_r)
+                for sub_c in range(2):
+                    grid_c = col_i * 2 + sub_c
+                    if grid_c < n_dots and grid[grid_r][grid_c]:
+                        cell |= DOT_BITS[sub_r][sub_c]
+                        any_set = True
+            line.append(chr(cell) if any_set else " ")
+        safe_addstr(stdscr, y + row_i, x, "".join(line), attr)
+
+    y += height
+    lo_label = f"{lo:+.1f}W" if lo != 0 else "0.0W"
+    hi_label = f"{hi:+.1f}W" if hi != 0 else "0.0W"
+    safe_addstr(stdscr, y, x, lo_label, curses.A_DIM)
+    safe_addstr(stdscr, y, x + width - len(hi_label), hi_label, curses.A_DIM)
+    return y + 1
+
+
+def main(stdscr):
+    curses.curs_set(0)
+    init_colors()
+    stdscr.nodelay(True)
+    stdscr.timeout(50)
+
+    history = {}
+    max_history = 180
+    paused = False
+    last_poll = 0.0
+    start = time.monotonic()
+
+    while True:
+        now = time.monotonic()
+        if not paused and now - last_poll >= POLL_INTERVAL:
+            last_poll = now
+            for d in batt_dirs():
+                b = BatteryReading(d)
+                if b.power_w is None:
+                    continue
+                hist = history.setdefault(b.name, [])
+                hist.append(b.power_w)
+                if len(hist) > max_history:
+                    del hist[: len(hist) - max_history]
+
+        draw(stdscr, paused, history, now - start)
+
+        key = stdscr.getch()
+        if key in (ord("q"), ord("Q"), 27):
+            break
+        elif key in (ord("p"), ord("P")):
+            paused = not paused
+
+
+if __name__ == "__main__":
+    curses.wrapper(main)

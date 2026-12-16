@@ -1,0 +1,98 @@
+[shell]
+polkit_agent = true
+
+[bar]
+order = ["default"]
+
+[bar.default]
+position = "top"
+thickness = 25
+background_opacity = 0.72
+compositor_blur = true
+border_width = 0
+margin_ends = 0
+margin_edge = 0
+concave_edge_corners = false
+radius = 0
+radius_top_left = 0
+radius_top_right = 0
+radius_bottom_left = 0
+radius_bottom_right = 0
+padding = 20
+widget_spacing = 8
+capsule = false
+capsule_fill = "surface_container_high"
+capsule_opacity = 0.85
+capsule_border = "outline_variant"
+capsule_border_width = 1.0
+shadow = true
+
+start  = ["launcher", "workspaces", "active_window"]
+center = ["funclock"]
+end    = ["media", "tray", "bluetooth", "network", "volume", "battery", "notifications", "control-center"]
+
+[widget.workspaces]
+type = "workspaces"
+style = "regular"
+hide_when_empty = false
+
+[widget.clock]
+type = "clock"
+format = "{:%a %d %b  %H:%M}"
+tooltip_format = "{:%A, %B %d, %Y}"
+
+[widget.sysmon-cpu]
+type = "sysmon"
+stat = "cpu_usage"
+visualization = "graph"
+show_value = false
+
+[widget.volume]
+type = "volume"
+device = "output"
+show_label = false
+
+[widget.network]
+type = "network"
+show_label = false
+
+[widget.brightness]
+type = "brightness"
+show_label = false
+
+[widget.ambient]
+type = "reaperhound/ambient-sounds:ambient-sounds"
+
+
+[widget.timer]
+type = "noctalia/timer:bar"
+
+[widget.funclock]
+type = "raghav/fun-clock:bar"
+
+[widget.media]
+type = "media"
+max_length = 40
+min_length = 12
+hide_artist = true
+album_art_only = true
+title_scroll = "never"
+
+[wallpaper.automation]
+enabled = true
+interval_seconds = 1800
+order = "random"
+recursive = false
+
+[widget.bluetooth]
+type = "bluetooth"
+show_label = false
+
+[idle.behavior.screen-off]
+timeout = 420
+action = "screen_off"
+
+[idle.behavior.suspend]
+timeout = 1800
+command = "/home/raghav/.local/bin/agents-suspend"
+resume_command = "pkill -x agents-suspend"

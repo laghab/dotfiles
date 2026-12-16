@@ -1,0 +1,47 @@
+# ORIGINAL
+# background = #161218
+# foreground = #e8e0e9
+# selection-background = #ddb8ff
+# selection-foreground = #470e77
+# cursor-color = #ddb8ff
+
+# Ghostty Base16 Template
+# Generated via Matugen with -b wal backend
+
+background = #0e242e
+foreground = #a67396
+cursor-color = #a67396
+selection-background = #4b4358
+selection-foreground = #a67396
+
+# Black (Base00) and Bright Black (Base03)
+palette = 0=#0e242e
+palette = 8=#69536d
+
+# Red (Base08)
+palette = 1=#9070e1
+palette = 9=#9070e1
+
+# Green (Base0B)
+palette = 2=#8360c3
+palette = 10=#8360c3
+
+# Yellow (Base0A)
+palette = 3=#7b49ac
+palette = 11=#7b49ac
+
+# Blue (Base0D)
+palette = 4=#8b52aa
+palette = 12=#8b52aa
+
+# Magenta (Base0E)
+palette = 5=#9c62b4
+palette = 13=#9c62b4
+
+# Cyan (Base0C)
+palette = 6=#bb8de8
+palette = 14=#bb8de8
+
+# White (Base05) and Bright White (Base07)
+palette = 7=#a67396
+palette = 15=#e393c0

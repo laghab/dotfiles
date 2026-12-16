@@ -1,0 +1,7 @@
+// Overrides Noctalia's generated focus-ring colors (noctalia.kdl is rewritten on theme change).
+layout {
+    focus-ring {
+        active-color "#c9a7d8"
+        inactive-color "#2a2a30"
+    }
+}

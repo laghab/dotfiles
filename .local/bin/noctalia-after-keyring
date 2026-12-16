@@ -1,0 +1,11 @@
+#!/bin/sh
+# Start noctalia only after the login keyring is unlocked.
+#
+# niri's spawn-at-startup launches commands without waiting, so listing the
+# unlock helper before noctalia is not enough: noctalia would still race it
+# and could request its storage key while the collection is locked, which is
+# exactly what popped the "login keyring did not get unlocked" dialog.
+"$HOME/.local/bin/unlock-empty-keyring" \
+    || logger -t noctalia-after-keyring "keyring unlock failed; starting noctalia anyway" 2>/dev/null
+
+exec noctalia

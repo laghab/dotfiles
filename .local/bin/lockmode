@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Toggle screen-lock behavior between "home" (no password after sleep) and
+# "away" (password required after sleep + auto-lock on idle).
+set -euo pipefail
+
+CONF="$HOME/.config/kscreenlockerrc"
+GROUP="Daemon"
+AWAY_TIMEOUT=5   # minutes of idle before auto-lock kicks in, when "away"
+
+get() { kreadconfig6 --file "$CONF" --group "$GROUP" --key "$1"; }
+set_() { kwriteconfig6 --file "$CONF" --group "$GROUP" --key "$1" "$2"; }
+
+current_mode() {
+    local autolock lockresume
+    autolock=$(get Autolock)
+    lockresume=$(get LockOnResume)
+    if [[ "$autolock" == "false" && "$lockresume" == "false" ]]; then
+        echo "home"
+    else
+        echo "away"
+    fi
+}
+
+status() {
+    local mode autolock lockresume timeout
+    mode=$(current_mode)
+    autolock=$(get Autolock)
+    lockresume=$(get LockOnResume)
+    timeout=$(get Timeout)
+    echo "Current mode:   $mode"
+    echo "Autolock:       ${autolock:-false}"
+    echo "LockOnResume:   ${lockresume:-false}"
+    echo "Idle timeout:   ${timeout:-unset} ${timeout:+(sec)}"
+}
+
+apply_home() {
+    set_ Autolock false
+    set_ LockOnResume false
+    notify-send "Lock mode: Home" "No password after sleep or idle." 2>/dev/null || true
+    echo "Switched to HOME mode: no password after sleep/idle."
+}
+
+apply_away() {
+    set_ Autolock true
+    set_ LockOnResume true
+    set_ Timeout $((AWAY_TIMEOUT * 60))
+    notify-send "Lock mode: Away" "Password required after sleep and after ${AWAY_TIMEOUT}min idle." 2>/dev/null || true
+    echo "Switched to AWAY mode: password after sleep and after ${AWAY_TIMEOUT}min idle."
+}
+
+menu() {
+    local mode choice
+    mode=$(current_mode)
+    choice=$(printf '%s\n' \
+        "Home  — no password after sleep/idle" \
+        "Away  — password after sleep + ${AWAY_TIMEOUT}min idle lock" \
+        "Status" \
+        "Quit" \
+        | fzf --height=40% --border --header="Current mode: $mode" --prompt="lockmode> ")
+    case "$choice" in
+        Home*) apply_home ;;
+        Away*) apply_away ;;
+        Status*) status; echo; menu ;;
+        *) exit 0 ;;
+    esac
+}
+
+case "${1:-}" in
+    home) apply_home ;;
+    away) apply_away ;;
+    status) status ;;
+    "") menu ;;
+    *) echo "Usage: lockmode [home|away|status]" >&2; exit 1 ;;
+esac

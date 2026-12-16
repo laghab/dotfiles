@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# agents — one switchboard over the free-credit coding CLIs.
+# Free tiers live inside each vendor's own CLI, so this launches one of them
+# in the current directory instead of pretending they share a runtime.
+set -euo pipefail
+
+recommended=(opencode cline kilo freebuff)
+
+describe() {
+  case "$1" in
+    opencode)
+      echo "OpenCode — open-source TUI. Free 'Zen' models work only inside OpenCode (other clients 403); BYOK allowed. TUI + desktop + IDE." ;;
+    cline)
+      echo "Cline — open-source agent. Daily rotating free models via the Cline provider; BYOK. CLI + VS Code/JetBrains + desktop." ;;
+    kilo)
+      echo "Kilo Code — OpenCode-fork CLI. Keyless gateway (~200 req/hr) + rotating free models; BYOK. CLI + IDE." ;;
+    freebuff)
+      echo "Freebuff — ad-funded agent. ~5 h/day in India (30 h in 24 countries), DeepSeek V4.1 Flash. CLI + desktop + web." ;;
+    omp)
+      echo "oh-my-pi (omp) — terminal agent with LSP/debugger wired in. Pair it with free API keys (Groq/NVIDIA/etc.) via ~/.omp/.env." ;;
+    *)
+      echo "Unknown agent: $1" ;;
+  esac
+}
+
+launch() {
+  local name="$1"; shift || true
+  if ! command -v "$name" >/dev/null 2>&1; then
+    echo "agents: '$name' is not installed." >&2
+    exit 127
+  fi
+  exec "$name" "$@"
+}
+
+usage() {
+  cat <<'EOF'
+agents — launch a free-credit coding CLI in the current directory
+
+Usage:
+  agents                interactive fzf picker
+  agents <name> [args]  launch one directly (e.g. agents kilo --help)
+  agents --list         list installed agents
+  agents --describe <n> print what <n> gets you free
+
+Free credits are per-CLI and cannot be shared between tools — each entry
+starts that vendor's own client, which is the only place its free tier works.
+EOF
+}
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  -l|--list)
+    for a in "${recommended[@]}"; do
+      command -v "$a" >/dev/null 2>&1 && printf '%s\n' "$a"
+    done
+    exit 0 ;;
+  --describe)
+    describe "${2:-}"; exit 0 ;;
+esac
+
+# Direct launch: agents <name> [args...]
+if [ "$#" -gt 0 ]; then
+  launch "$1" "${@:2}"
+fi
+
+command -v fzf >/dev/null 2>&1 || { echo "agents: fzf is required for the picker" >&2; exit 1; }
+
+# Only offer what is actually installed.
+choices=()
+for a in "${recommended[@]}"; do
+  command -v "$a" >/dev/null 2>&1 && choices+=("$a")
+done
+[ "${#choices[@]}" -gt 0 ] || { echo "agents: none of ${recommended[*]} are installed" >&2; exit 1; }
+
+sel=$(printf '%s\n' "${choices[@]}" \
+  | fzf --height=40% --reverse --border \
+        --prompt='agent> ' \
+        --header='Pick an agent — free credits are per-CLI' \
+        --preview 'agents --describe {}' \
+        --preview-window=down,3,wrap) || true
+
+[ -n "${sel:-}" ] && launch "$sel"
+exit 0

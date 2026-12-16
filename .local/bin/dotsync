@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# dotsync - sync dotfiles via yadm
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+dotsync - dotfiles sync wrapper for yadm
+
+Usage:
+  dotsync              # pull remote changes, push local changes
+  dotsync pull         # only pull from remote
+  dotsync push         # only push to remote
+  dotsync status       # show status
+  dotsync diff         # show diff
+  dotsync add <files>  # add files to tracking
+  dotsync commit       # commit staged changes
+  dotsync encrypt      # encrypt secrets (yadm encrypt)
+  dotsync decrypt      # decrypt secrets (yadm decrypt)
+  dotsync bootstrap    # run bootstrap script (~/.config/yadm/bootstrap)
+USAGE
+}
+
+case "${1:-sync}" in
+    pull)
+        yadm pull --rebase
+        ;;
+    push)
+        yadm push
+        ;;
+    status|st)
+        yadm status
+        ;;
+    diff|d)
+        yadm diff
+        ;;
+    add|a)
+        shift
+        yadm add "$@"
+        ;;
+    commit|ci)
+        shift
+        yadm commit "$@"
+        ;;
+    encrypt)
+        yadm encrypt
+        ;;
+    decrypt)
+        yadm decrypt
+        ;;
+    bootstrap)
+        if [[ -x ~/.config/yadm/bootstrap ]]; then
+            ~/.config/yadm/bootstrap
+        else
+            echo "No bootstrap script at ~/.config/yadm/bootstrap"
+        fi
+        ;;
+    sync|*)
+        echo "→ Pulling latest changes..."
+        yadm pull --rebase || true
+        if ! yadm diff --quiet --exit-code; then
+            echo "→ Local changes detected, committing..."
+            yadm add -u
+            yadm commit -m "dotsync: $(date '+%Y-%m-%d %H:%M')"
+        fi
+        echo "→ Pushing to remote..."
+        yadm push
+        ;;
+esac

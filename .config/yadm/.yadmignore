@@ -1,0 +1,29 @@
+# Machine-specific - don't sync
+.config/BraveSoftware/
+.config/discord/
+.config/Code/
+.config/VSCodium/
+.config/Code\ -\ OSS/
+.config/opencode/
+.config/t3code*/
+.config/anytype/
+.config/Antigravity/
+.config/handy-android/
+.cache/
+.local/share/
+.local/state/
+.local/opt/
+.omp/
+.t3/
+.rustup/
+.cargo/
+.syncthing/
+.ssh/
+.gnupg/
+.local/share/keyrings/
+.config/yadm/repo.git/
+.config/yadm/encrypt/
+*.bak*
+*~
+.DS_Store
+Thumbs.db
