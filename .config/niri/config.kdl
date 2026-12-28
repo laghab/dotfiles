@@ -32,7 +32,8 @@ input {
 
 output "eDP-1" {
     mode "1920x1200@60.003"
-    scale 1.1
+    // Integer scale avoids xwayland-satellite 0.8.3 fractional-scale 1px/frame shrink loop.
+    scale 1
 }
 
 layout {
@@ -96,10 +97,21 @@ window-rule {
     open-maximized true
 }
 
+// Open Proton/Steam games fullscreen so they avoid xwayland-satellite fractional-scale shrink loops.
+window-rule {
+    match app-id=r#"^steam_app_"#
+    open-fullscreen true
+}
+
 // Keep Noctalia's wallpaper visible in the overview.
 layer-rule {
     match namespace="^noctalia-wallpaper"
     place-within-backdrop true
+}
+
+// Disable compositor blur and grain globally.
+blur {
+    off
 }
 
 binds {
@@ -108,7 +120,7 @@ binds {
     // Apps
     Mod+Return hotkey-overlay-title="Open a Terminal: kitty" { spawn "kitty"; }
     Mod+B hotkey-overlay-title="Open the Browser: Brave" { spawn "brave-origin"; }
-    Mod+D hotkey-overlay-title="Run an Application: fuzzel" { spawn "fuzzel"; }
+    Mod+D hotkey-overlay-title="Run an Application: Vicinae" { spawn "vicinae" "toggle"; }
     Mod+Space hotkey-overlay-title="Launcher (Noctalia)" { spawn "noctalia" "msg" "panel-toggle" "launcher"; }
     Mod+V hotkey-overlay-title="Clipboard History" { spawn "noctalia" "msg" "panel-toggle" "clipboard"; }
     Mod+N hotkey-overlay-title="Open Zed" { spawn "zeditor"; }
@@ -117,10 +129,10 @@ binds {
     Mod+Shift+X hotkey-overlay-title="Eject USB Drives" { spawn "sh" "-c" "$HOME/.local/bin/eject-drives"; }
     Mod+Shift+Return hotkey-overlay-title="Wallpaper Selector" { spawn "noctalia" "msg" "panel-toggle" "wallpaper"; }
     Mod+Shift+W hotkey-overlay-title="Next Wallpaper" { spawn "noctalia" "msg" "wallpaper-next"; }
-    Mod+Escape hotkey-overlay-title="Power Menu" { spawn "noctalia" "msg" "panel-toggle" "session"; }
+    Mod+Escape allow-inhibiting=false hotkey-overlay-title="Power Menu" { spawn "noctalia" "msg" "panel-toggle" "session"; }
     Mod+P hotkey-overlay-title="Cycle Power Mode" { spawn "noctalia" "msg" "power-cycle"; }
     XF86PowerOff { spawn "noctalia" "msg" "panel-toggle" "session"; }
-    Super+Alt+L hotkey-overlay-title="Lock the Screen" { spawn "noctalia" "msg" "session" "lock"; }
+    Super+Alt+L allow-inhibiting=false hotkey-overlay-title="Lock the Screen" { spawn "noctalia" "msg" "session" "lock"; }
     Ctrl+Space hotkey-overlay-title="Dictate (Handy)" { spawn "handy" "--toggle-transcription"; }
     Ctrl+Shift+Space hotkey-overlay-title=null { spawn "handy" "--toggle-post-process"; }
     Mod+Shift+A hotkey-overlay-title="Pick Window Animation" { spawn "niri-anim"; }
@@ -133,19 +145,19 @@ binds {
     XF86MonBrightnessUp   allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "+5%"; }
     XF86MonBrightnessDown allow-when-locked=true { spawn "brightnessctl" "--class=backlight" "set" "5%-"; }
 
-    Mod+O repeat=false { toggle-overview; }
-    Mod+Q repeat=false { close-window; }
+    Mod+O repeat=false allow-inhibiting=false { toggle-overview; }
+    Mod+Q repeat=false allow-inhibiting=false { close-window; }
 
     // Focus (arrows or vim keys). J/K go to the next workspace
     // once you reach the bottom/top window of a column.
-    Mod+Left  { focus-column-left; }
-    Mod+Down  { focus-window-down; }
-    Mod+Up    { focus-window-up; }
-    Mod+Right { focus-column-right; }
-    Mod+H     { focus-column-left; }
-    Mod+J     { focus-window-or-workspace-down; }
-    Mod+K     { focus-window-or-workspace-up; }
-    Mod+L     { focus-column-right; }
+    Mod+Left  allow-inhibiting=false { focus-column-left; }
+    Mod+Down  allow-inhibiting=false { focus-window-down; }
+    Mod+Up    allow-inhibiting=false { focus-window-up; }
+    Mod+Right allow-inhibiting=false { focus-column-right; }
+    Mod+H     allow-inhibiting=false { focus-column-left; }
+    Mod+J     allow-inhibiting=false { focus-window-or-workspace-down; }
+    Mod+K     allow-inhibiting=false { focus-window-or-workspace-up; }
+    Mod+L     allow-inhibiting=false { focus-column-right; }
 
     // Move
     Mod+Ctrl+Left  { move-column-left; }
@@ -191,15 +203,15 @@ binds {
     Mod+Shift+WheelScrollDown { focus-column-right; }
     Mod+Shift+WheelScrollUp   { focus-column-left; }
 
-    Mod+1 { focus-workspace 1; }
-    Mod+2 { focus-workspace 2; }
-    Mod+3 { focus-workspace 3; }
-    Mod+4 { focus-workspace 4; }
-    Mod+5 { focus-workspace 5; }
-    Mod+6 { focus-workspace 6; }
-    Mod+7 { focus-workspace 7; }
-    Mod+8 { focus-workspace 8; }
-    Mod+9 { focus-workspace 9; }
+    Mod+1 allow-inhibiting=false { focus-workspace 1; }
+    Mod+2 allow-inhibiting=false { focus-workspace 2; }
+    Mod+3 allow-inhibiting=false { focus-workspace 3; }
+    Mod+4 allow-inhibiting=false { focus-workspace 4; }
+    Mod+5 allow-inhibiting=false { focus-workspace 5; }
+    Mod+6 allow-inhibiting=false { focus-workspace 6; }
+    Mod+7 allow-inhibiting=false { focus-workspace 7; }
+    Mod+8 allow-inhibiting=false { focus-workspace 8; }
+    Mod+9 allow-inhibiting=false { focus-workspace 9; }
     Mod+Shift+1 { move-column-to-workspace 1; }
     Mod+Shift+2 { move-column-to-workspace 2; }
     Mod+Shift+3 { move-column-to-workspace 3; }
@@ -219,8 +231,8 @@ binds {
     Mod+R       { switch-preset-column-width; }
     Mod+Shift+R { switch-preset-window-height; }
     Mod+Ctrl+R  { reset-window-height; }
-    Mod+F       { maximize-column; }
-    Mod+Shift+F { fullscreen-window; }
+    Mod+F       allow-inhibiting=false { maximize-column; }
+    Mod+Shift+F allow-inhibiting=false { fullscreen-window; }
     Mod+Ctrl+F  { expand-column-to-available-width; }
     Mod+C       { center-column; }
     Mod+Ctrl+C  { center-visible-columns; }
@@ -240,7 +252,7 @@ binds {
     Ctrl+Print { screenshot-screen; }
     Alt+Print  { screenshot-window; }
 
-    Mod+Shift+E     { quit; }
+    Mod+Shift+E     allow-inhibiting=false { quit; }
     Ctrl+Alt+Delete { quit; }
     Mod+Shift+P     { power-off-monitors; }
     Ctrl+Shift+2 repeat=false { spawn "gdbus" "call" "--session" "--dest" "com.t3tools.T3Code.SnapShot" "--object-path" "/com/t3tools/SnapShot" "--method" "com.t3tools.SnapShot.Capture"; }

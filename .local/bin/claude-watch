@@ -1,2 +1,0 @@
-#!/bin/sh
-cd "$HOME/src/claude-watch" && exec node bin/claude-watch.ts "$@"
