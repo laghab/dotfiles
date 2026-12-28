@@ -5,7 +5,7 @@ set -euo pipefail
 echo "🔧 Running yadm bootstrap..."
 
 # Ensure directories exist
-mkdir -p ~/.config/niri ~/.config/noctalia ~/.config/kitty ~/.config/ghostty \
+mkdir -p ~/.config/umbriel ~/.config/noctalia ~/.config/kitty ~/.config/ghostty \
          ~/.config/atuin ~/.config/gh ~/.config/git ~/.local/bin
 
 # Install packages from manifest (requires paru)

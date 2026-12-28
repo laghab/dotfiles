@@ -1,0 +1,223 @@
+# Umbriel configuration — ported 1:1 from ~/.config/niri/config.kdl
+# Most changes reload live on save. Check with: umbriel config validate
+# Reference: https://docs.noctalia.dev/umbriel/
+
+[general]
+mod_key = "Super"
+show_cheatsheet = false
+xwayland = true
+# Give X11 apps/games real physical resolution (sharp + no fractional-scale shrink loop).
+xwayland_native_resolution = true
+xwayland_xsettings = true
+autostart = [
+    "/home/raghav/.local/bin/unlock-empty-keyring",
+    "/home/raghav/.local/bin/noctalia-after-keyring",
+    "handy --start-hidden",
+]
+
+[environment]
+LANG = "en_US.UTF-8"
+ELECTRON_OZONE_PLATFORM_HINT = "auto"
+QT_QPA_PLATFORMTHEME = "gtk3"
+
+[output.eDP-1]
+mode = "1920x1200@60.003"
+position = [0, 0]
+scale = 1.1
+direct_scanout = true
+
+[appearance]
+prefer_no_csd = true
+border_width = 2
+corner_radius = 4
+
+[appearance.blur]
+enabled = false
+noise = 0.0
+
+# Matches ~/.config/niri/focus-override.kdl
+[colors.border]
+focused = "#c9a7d8ff"
+unfocused = "#2a2a30ff"
+
+[input.keyboard]
+repeat_delay = 200
+repeat_rate = 35
+numlock_toggle = true
+
+[input.touchpad]
+tap = true
+drag_lock = "sticky"
+disable_while_typing = true
+natural_scroll = true
+
+[input.mouse]
+accel_profile = "flat"
+sensitivity = -0.2
+
+[input.focus]
+follows_mouse = "sloppy"
+follows_mouse_max_scroll = 0.0
+
+[layout]
+mode = "scrolling"
+gap = 5
+extent_presets = [0.33333, 0.5, 0.66667]
+
+[layout.scrolling]
+default_extent_fraction = 0.5
+
+# Window rules
+[[window_rule]]
+match.title = "^Picture.in.[Pp]icture$"
+default_floating = true
+
+[[window_rule]]
+match.app_id = "^Spotify$"
+default_maximize = true
+
+[[window_rule]]
+match.app_id = "^steam_app_.*$"
+default_fullscreen = true
+allow_shortcuts_inhibit = false
+
+# Keep windows unblurred; only blur Noctalia's glass bar and panels.
+[[window_rule]]
+blur = false
+
+# Noctalia layer rules (no blur, no grain)
+[[layer_rule]]
+match.namespace = "^noctalia-(bar-[^\"]+|notification|dock|panel|attached-panel|osd|desktop-widget-[^\"]*)$"
+blur = false
+
+[keybinds]
+# Cheatsheet / Hotkey overlay (Niri: Mod+Shift+Slash)
+"Mod+Shift+Slash" = { action = "cheatsheet-toggle", allow_when_inhibited = true, repeat = false }
+
+# Apps
+"Mod+Return"       = { action = "spawn kitty", repeat = false }
+"Mod+B"            = { action = "spawn brave-origin", repeat = false }
+"Mod+D"            = { action = "spawn vicinae toggle", repeat = false }
+"Mod+Space"        = { action = "spawn noctalia msg panel-toggle launcher", repeat = false }
+"Mod+V"            = { action = "spawn noctalia msg panel-toggle clipboard", repeat = false }
+"Mod+N"            = { action = "spawn zeditor", repeat = false }
+"Mod+E"            = { action = "spawn luciole", repeat = false }
+"Mod+Shift+X"      = { action = "spawn sh -c \"$HOME/.local/bin/eject-drives\"", repeat = false }
+"Mod+Shift+Return" = { action = "spawn noctalia msg panel-toggle wallpaper", repeat = false }
+"Mod+Shift+W"      = { action = "spawn noctalia msg wallpaper-next", repeat = false }
+"Mod+Escape"       = { action = "spawn noctalia msg panel-toggle session", allow_when_inhibited = true, repeat = false }
+"Mod+P"            = { action = "spawn noctalia msg power-cycle", repeat = false }
+"XF86PowerOff"     = { action = "spawn noctalia msg panel-toggle session", allow_when_locked = true, repeat = false }
+"Mod+Alt+L"        = { action = "spawn noctalia msg session lock", allow_when_inhibited = true, repeat = false }
+"Ctrl+Space"       = { action = "spawn handy --toggle-transcription", repeat = false }
+"Ctrl+Shift+Space" = { action = "spawn handy --toggle-post-process", repeat = false }
+
+# Media and brightness keys
+"XF86AudioRaiseVolume"  = { action = "spawn wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 0.05+", allow_when_locked = true }
+"XF86AudioLowerVolume"  = { action = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.05-", allow_when_locked = true }
+"XF86AudioMute"         = { action = "spawn wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", allow_when_locked = true, repeat = false }
+"XF86AudioMicMute"      = { action = "spawn sh -c \"$HOME/.local/bin/mic-mute-toggle\"", allow_when_locked = true, repeat = false }
+"XF86MonBrightnessUp"   = { action = "spawn brightnessctl --class=backlight set +5%", allow_when_locked = true }
+"XF86MonBrightnessDown" = { action = "spawn brightnessctl --class=backlight set 5%-", allow_when_locked = true }
+
+# Overview & Close
+"Mod+O" = { action = "overview-toggle", allow_when_inhibited = true, repeat = false }
+"Mod+Q" = { action = "window-close", allow_when_inhibited = true, repeat = false }
+
+# Focus (arrows or vim keys; J/K cross workspaces at edges)
+"Mod+Left"  = { action = "window-focus-left", allow_when_inhibited = true }
+"Mod+Down"  = { action = "window-focus-down", allow_when_inhibited = true }
+"Mod+Up"    = { action = "window-focus-up", allow_when_inhibited = true }
+"Mod+Right" = { action = "window-focus-right", allow_when_inhibited = true }
+"Mod+H"     = { action = "window-focus-left", allow_when_inhibited = true }
+"Mod+J"     = { action = "window-focus-or-workspace-down", allow_when_inhibited = true }
+"Mod+K"     = { action = "window-focus-or-workspace-up", allow_when_inhibited = true }
+"Mod+L"     = { action = "window-focus-right", allow_when_inhibited = true }
+
+# Move
+"Mod+Ctrl+Left"  = "column-move-left"
+"Mod+Ctrl+Down"  = "window-move-down"
+"Mod+Ctrl+Up"    = "window-move-up"
+"Mod+Ctrl+Right" = "column-move-right"
+"Mod+Ctrl+H"     = "column-move-left"
+"Mod+Ctrl+J"     = "window-move-or-workspace-down"
+"Mod+Ctrl+K"     = "window-move-or-workspace-up"
+"Mod+Ctrl+L"     = "column-move-right"
+
+"Mod+Home"      = "column-focus-first"
+"Mod+End"       = "column-focus-last"
+"Mod+Ctrl+Home" = "column-move-to-first"
+"Mod+Ctrl+End"  = "column-move-to-last"
+
+# Workspaces
+"Mod+Page_Down"      = "workspace-next"
+"Mod+Page_Up"        = "workspace-previous"
+"Mod+Ctrl+Page_Down" = "column-move-to-workspace-next"
+"Mod+Ctrl+Page_Up"   = "column-move-to-workspace-previous"
+"Mod+Shift+J"        = "workspace-move-down"
+"Mod+Shift+K"        = "workspace-move-up"
+
+"Mod+WheelDown"      = "workspace-next"
+"Mod+WheelUp"        = "workspace-previous"
+"Mod+Ctrl+WheelDown" = "column-move-to-workspace-next"
+"Mod+Ctrl+WheelUp"   = "column-move-to-workspace-previous"
+"Mod+WheelRight"     = "window-focus-right"
+"Mod+WheelLeft"      = "window-focus-left"
+
+"Mod+1" = { action = "workspace-switch --index 1", allow_when_inhibited = true }
+"Mod+2" = { action = "workspace-switch --index 2", allow_when_inhibited = true }
+"Mod+3" = { action = "workspace-switch --index 3", allow_when_inhibited = true }
+"Mod+4" = { action = "workspace-switch --index 4", allow_when_inhibited = true }
+"Mod+5" = { action = "workspace-switch --index 5", allow_when_inhibited = true }
+"Mod+6" = { action = "workspace-switch --index 6", allow_when_inhibited = true }
+"Mod+7" = { action = "workspace-switch --index 7", allow_when_inhibited = true }
+"Mod+8" = { action = "workspace-switch --index 8", allow_when_inhibited = true }
+"Mod+9" = { action = "workspace-switch --index 9", allow_when_inhibited = true }
+"Mod+Shift+1" = "column-move-to-workspace --index 1"
+"Mod+Shift+2" = "column-move-to-workspace --index 2"
+"Mod+Shift+3" = "column-move-to-workspace --index 3"
+"Mod+Shift+4" = "column-move-to-workspace --index 4"
+"Mod+Shift+5" = "column-move-to-workspace --index 5"
+"Mod+Shift+6" = "column-move-to-workspace --index 6"
+"Mod+Shift+7" = "column-move-to-workspace --index 7"
+"Mod+Shift+8" = "column-move-to-workspace --index 8"
+"Mod+Shift+9" = "column-move-to-workspace --index 9"
+
+# Columns and sizing
+"Mod+BracketLeft"  = "window-consume-or-expel-left"
+"Mod+BracketRight" = "window-consume-or-expel-right"
+"Mod+Comma"        = "window-consume-left"
+"Mod+Period"       = "window-consume-right"
+
+"Mod+R"       = "window-cycle-primary-extent"
+"Mod+Shift+R" = "window-cycle-secondary-extent"
+"Mod+Ctrl+R"  = "window-set-secondary-extent 1.0"
+"Mod+F"       = { action = "window-toggle-maximize", allow_when_inhibited = true, repeat = false }
+"Mod+Shift+F" = { action = "window-toggle-fullscreen", allow_when_inhibited = true, repeat = false }
+"Mod+Ctrl+F"  = "window-toggle-maximize-to-edges"
+"Mod+C"       = "column-center"
+
+"Mod+Minus"       = "window-modify-primary-extent -0.10"
+"Mod+Equal"       = "window-modify-primary-extent +0.10"
+"Mod+Shift+Minus" = "window-modify-secondary-extent -0.10"
+"Mod+Shift+Equal" = "window-modify-secondary-extent +0.10"
+
+"Mod+Shift+Space" = { action = "window-toggle-floating", repeat = false }
+"Mod+Shift+V"     = { action = "window-focus-switch-floating", repeat = false }
+"Mod+W"           = { action = "column-toggle-tabbed", repeat = false }
+
+# Screenshots (via Noctalia — interactive region, fullscreen, window)
+"Mod+S"      = { action = "spawn noctalia msg screenshot-region", repeat = false }
+"Print"      = { action = "spawn noctalia msg screenshot-region", repeat = false }
+"Ctrl+Print" = { action = "spawn noctalia msg screenshot-fullscreen", repeat = false }
+"Alt+Print"  = { action = "spawn noctalia msg screenshot-window", repeat = false }
+
+# Session & Power
+"Mod+Shift+E"  = { action = "session-quit", allow_when_inhibited = true, repeat = false }
+"Mod+Shift+P"  = { action = "dpms-off", repeat = false }
+"Ctrl+Shift+2" = { action = "spawn gdbus call --session --dest com.t3tools.T3Code.SnapShot --object-path /com/t3tools/SnapShot --method com.t3tools.SnapShot.Capture", repeat = false }
+
+# --- Umbriel extras (unused keys, won't conflict with your Niri binds) ---
+"Mod+Shift+O"      = { action = "overview-toggle spread", repeat = false }
+"Mod+Alt+G"        = { action = "spawn /home/raghav/.local/bin/umbriel-cycle-layout", repeat = false }
+"Mod+Shift+Escape" = { action = "shortcuts-inhibit-toggle", allow_when_inhibited = true, repeat = false }

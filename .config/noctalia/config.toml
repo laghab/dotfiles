@@ -6,9 +6,9 @@ order = ["default"]
 
 [bar.default]
 position = "top"
-thickness = 25
-background_opacity = 0.72
-compositor_blur = true
+thickness = 24
+background_opacity = 0.45
+compositor_blur = false
 border_width = 0
 margin_ends = 0
 margin_edge = 0
@@ -18,23 +18,41 @@ radius_top_left = 0
 radius_top_right = 0
 radius_bottom_left = 0
 radius_bottom_right = 0
-padding = 20
-widget_spacing = 8
+padding = 14
+widget_spacing = 12
 capsule = false
 capsule_fill = "surface_container_high"
 capsule_opacity = 0.85
 capsule_border = "outline_variant"
 capsule_border_width = 1.0
-shadow = true
+shadow = false
 
-start  = ["launcher", "workspaces", "active_window"]
+start  = ["umbriel-layout", "workspaces", "active_window"]
 center = ["funclock"]
-end    = ["media", "tray", "bluetooth", "network", "volume", "battery", "notifications", "control-center"]
+end    = ["media", "tray", "volume", "network", "bluetooth", "battery", "notifications", "control-center"]
+
+[widget.tray]
+type = "tray"
+drawer = true
+hide_passive = false
+drawer_columns = 3
+pinned = []
+
+[widget.active_window]
+type = "active_window"
+max_length = 140
 
 [widget.workspaces]
 type = "workspaces"
 style = "regular"
 hide_when_empty = false
+
+[widget.umbriel-layout]
+type = "noctalia/umbriel-companion:bar"
+display_mode = "layout"
+show_layout_name = false
+show_workspace_name = false
+scroll_cycles_layout = true
 
 [widget.clock]
 type = "clock"

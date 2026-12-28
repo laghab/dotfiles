@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+umbriel msg workspace-set-layout toggle scrolling dwindle master stacking >/dev/null
+
+# Parse active layout from e.g.: "* eDP-1: 1 [scrolling] (focused)"
+layout="$(
+    umbriel workspaces | awk '/\(focused\)/ {
+        if (match($0, /\[[^]]+\]/)) {
+            print substr($0, RSTART + 1, RLENGTH - 2)
+            exit
+        }
+    }'
+)"
+
+if [[ -n "$layout" ]]; then
+    label="${layout^}"
+    notify-send \
+        -a "Umbriel" \
+        -u low \
+        -t 1200 \
+        -h string:x-canonical-private-synchronous:umbriel-layout \
+        "Layout: $label"
+fi
