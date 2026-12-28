@@ -1,0 +1,3 @@
+[effects.preset.jelly]
+kind = "animation"
+shader = "shader.glsl"

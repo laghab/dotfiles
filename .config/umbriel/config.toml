@@ -2,6 +2,38 @@
 # Most changes reload live on save. Check with: umbriel config validate
 # Reference: https://docs.noctalia.dev/umbriel/
 
+[include]
+files = [
+    "/home/raghav/.config/umbriel/effects/warp/effect.toml",
+    "/home/raghav/.config/umbriel/effects/fade/effect.toml",
+]
+
+[animation.windows_in]
+effect = "warp"
+duration_ms = 550
+curve = "easeout"
+
+[animation.windows_out]
+effect = "warp"
+duration_ms = 480
+curve = "easeout"
+
+[animation.layers]
+enabled = true
+duration_ms = 160
+curve = "easeout"
+
+[animation.windows_resize]
+enabled = true
+duration_ms = 160
+curve = "easeout"
+
+[animation.workspaces]
+style = "reveal"
+effect = "ws_fade"
+duration_ms = 260
+curve = "easeout"
+
 [general]
 mod_key = "Super"
 show_cheatsheet = false
@@ -13,6 +45,7 @@ autostart = [
     "/home/raghav/.local/bin/unlock-empty-keyring",
     "/home/raghav/.local/bin/noctalia-after-keyring",
     "handy --start-hidden",
+    "/home/raghav/.local/bin/umbriel-ws-osd",
 ]
 
 [environment]
@@ -28,17 +61,22 @@ direct_scanout = true
 
 [appearance]
 prefer_no_csd = true
-border_width = 2
-corner_radius = 4
+border_width = 1
+corner_radius = 12
 
 [appearance.blur]
-enabled = false
+enabled = true
+radius = 2
+passes = 1
 noise = 0.0
+contrast = 1.08
+saturation = 1.35
+brightness = 1.04
 
 # Matches ~/.config/niri/focus-override.kdl
 [colors.border]
-focused = "#c9a7d8ff"
-unfocused = "#2a2a30ff"
+focused = "#c9a7d855"
+unfocused = "#1a1a2040"
 
 [input.keyboard]
 repeat_delay = 200
@@ -47,7 +85,7 @@ numlock_toggle = true
 
 [input.touchpad]
 tap = true
-drag_lock = "sticky"
+drag_lock = "off"
 disable_while_typing = true
 natural_scroll = true
 
@@ -61,7 +99,7 @@ follows_mouse_max_scroll = 0.0
 
 [layout]
 mode = "scrolling"
-gap = 5
+gap = 3
 extent_presets = [0.33333, 0.5, 0.66667]
 
 [layout.scrolling]
@@ -85,10 +123,13 @@ allow_shortcuts_inhibit = false
 [[window_rule]]
 blur = false
 
-# Noctalia layer rules (no blur, no grain)
+# Noctalia & Vicinae liquid-glass layer rules (zero grain, live content behind bar, panels & launcher)
 [[layer_rule]]
-match.namespace = "^noctalia-(bar-[^\"]+|notification|dock|panel|attached-panel|osd|desktop-widget-[^\"]*)$"
-blur = false
+match.namespace = "^(noctalia-(bar-[^\"]+|notification|dock|panel|attached-panel|osd|desktop-widget-[^\"]*)|vicinae.*)$"
+blur = true
+blur_ignore_alpha = 0.15
+blur_optimized = false
+blur_popups = true
 
 [keybinds]
 # Cheatsheet / Hotkey overlay (Niri: Mod+Shift+Slash)
@@ -105,6 +146,7 @@ blur = false
 "Mod+Shift+X"      = { action = "spawn sh -c \"$HOME/.local/bin/eject-drives\"", repeat = false }
 "Mod+Shift+Return" = { action = "spawn noctalia msg panel-toggle wallpaper", repeat = false }
 "Mod+Shift+W"      = { action = "spawn noctalia msg wallpaper-next", repeat = false }
+"Mod+Shift+B"      = { action = "spawn noctalia msg bar-toggle default", repeat = false }
 "Mod+Escape"       = { action = "spawn noctalia msg panel-toggle session", allow_when_inhibited = true, repeat = false }
 "Mod+P"            = { action = "spawn noctalia msg power-cycle", repeat = false }
 "XF86PowerOff"     = { action = "spawn noctalia msg panel-toggle session", allow_when_locked = true, repeat = false }
@@ -206,11 +248,12 @@ blur = false
 "Mod+Shift+V"     = { action = "window-focus-switch-floating", repeat = false }
 "Mod+W"           = { action = "column-toggle-tabbed", repeat = false }
 
-# Screenshots (via Noctalia — interactive region, fullscreen, window)
-"Mod+S"      = { action = "spawn noctalia msg screenshot-region", repeat = false }
-"Print"      = { action = "spawn noctalia msg screenshot-region", repeat = false }
-"Ctrl+Print" = { action = "spawn noctalia msg screenshot-fullscreen", repeat = false }
-"Alt+Print"  = { action = "spawn noctalia msg screenshot-window", repeat = false }
+# Screenshots (clipboard + preview with optional Save to ~/Pictures/Screenshots; Mod+Shift+S saves directly)
+"Mod+S"       = { action = "spawn noctalia msg screenshot-region --no-save-to-file --copy-to-clipboard --no-confirm-region --annotate --directory /home/raghav/Pictures/Screenshots", repeat = false }
+"Mod+Shift+S" = { action = "spawn noctalia msg screenshot-region --save-to-file --copy-to-clipboard --no-confirm-region --directory /home/raghav/Pictures/Screenshots", repeat = false }
+"Print"       = { action = "spawn noctalia msg screenshot-region --no-save-to-file --copy-to-clipboard --no-confirm-region --annotate --directory /home/raghav/Pictures/Screenshots", repeat = false }
+"Ctrl+Print"  = { action = "spawn noctalia msg screenshot-fullscreen --no-save-to-file --copy-to-clipboard --annotate --directory /home/raghav/Pictures/Screenshots", repeat = false }
+"Alt+Print"   = { action = "spawn noctalia msg screenshot-window --no-save-to-file --copy-to-clipboard --annotate --directory /home/raghav/Pictures/Screenshots", repeat = false }
 
 # Session & Power
 "Mod+Shift+E"  = { action = "session-quit", allow_when_inhibited = true, repeat = false }
