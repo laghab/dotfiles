@@ -1,0 +1,103 @@
+---
+runtime:
+  threads: ~
+  networkSecurity: safe
+  closeToTray: false
+release:
+  check: true
+manifest:
+  enable: true
+language: en-US
+theme: system
+roots:
+  - store: steam
+    path: /home/raghav/.local/share/Steam
+  - store: otherWine
+    path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/768/pfx
+  - store: otherWine
+    path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/317/pfx
+  - store: otherWine
+    path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/71/pfx
+  - store: otherWine
+    path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/4085/pfx
+  - store: otherWine
+    path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/4177/pfx
+  - store: other
+    path: /home/raghav/Downloads/AnkerGames/Games
+redirects: []
+backup:
+  path: /home/raghav/syncthing/game-saves
+  ignoredGames: []
+  filter:
+    excludeStoreScreenshots: false
+    cloud:
+      exclude: false
+      epic: false
+      gog: false
+      origin: false
+      steam: false
+      uplay: false
+    ignoredPaths: []
+    ignoredRegistry: []
+  toggledPaths: {}
+  toggledRegistry: {}
+  sort:
+    key: status
+    reversed: false
+  retention:
+    full: 1
+    differential: 0
+  format:
+    chosen: simple
+    zip:
+      compression: deflate
+    compression:
+      deflate:
+        level: 6
+      bzip2:
+        level: 6
+      zstd:
+        level: 10
+  onlyConstructive: false
+  watch:
+    enable: false
+    pollInterval: 2
+    exitDelay: 4
+    notifications: false
+restore:
+  path: /home/raghav/syncthing/game-saves
+  ignoredGames: []
+  toggledPaths: {}
+  toggledRegistry: {}
+  sort:
+    key: status
+    reversed: false
+  reverseRedirects: false
+scan:
+  showDeselectedGames: true
+  showUnchangedGames: true
+  showUnscannedGames: true
+  redirectWine: false
+cloud:
+  remote: ~
+  path: ludusavi-backup
+  synchronize: true
+apps:
+  rclone:
+    path: ""
+    arguments: "--fast-list --ignore-checksum"
+customGames:
+  - name: Dead Cells
+    integration: override
+    files:
+      - "/home/raghav/Downloads/AnkerGames/Games/Dead Cells-317/Dead Cells/save"
+    registry: []
+    installDir: []
+    winePrefix: []
+  - name: Slay the Spire
+    integration: override
+    files:
+      - "/home/raghav/Downloads/AnkerGames/Games/Slay the Spire-71/SlayTheSpire/preferences"
+    registry: []
+    installDir: []
+    winePrefix: []

@@ -1,0 +1,6 @@
+[Unit]
+Description=Back up PC game saves with Ludusavi
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ludusavi backup --force
