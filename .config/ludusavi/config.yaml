@@ -19,15 +19,14 @@ roots:
   - store: otherWine
     path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/71/pfx
   - store: otherWine
-    path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/4085/pfx
-  - store: otherWine
     path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/4177/pfx
   - store: other
     path: /home/raghav/Downloads/AnkerGames/Games
 redirects: []
 backup:
   path: /home/raghav/syncthing/game-saves
-  ignoredGames: []
+  ignoredGames:
+    - "Star Wars: Galactic Racer"
   filter:
     excludeStoreScreenshots: false
     cloud:
@@ -66,7 +65,8 @@ backup:
     notifications: false
 restore:
   path: /home/raghav/syncthing/game-saves
-  ignoredGames: []
+  ignoredGames:
+    - "Star Wars: Galactic Racer"
   toggledPaths: {}
   toggledRegistry: {}
   sort:

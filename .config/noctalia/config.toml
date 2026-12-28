@@ -108,6 +108,12 @@ show_label = false
 
 [osd]
 hide_delay_ms = 980
+position = "center"
+orientation = "horizontal"
+offset_x = 0
+offset_y = 0
+scale = 1.0
+background_opacity = 0.55
 
 [location]
 auto_locate = false
