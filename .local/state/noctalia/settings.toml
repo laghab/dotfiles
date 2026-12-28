@@ -188,10 +188,10 @@ wallpaper_scheme = "m3-tonal-spot"
 directory = "/home/raghav/Pictures/Walls"
 
     [wallpaper.default]
-    path = "/home/raghav/Pictures/Walls/wallhaven-21j6og.png"
+    path = "/home/raghav/Pictures/Walls/wallhaven-21jo2y.png"
 
     [wallpaper.last]
-    path = "/home/raghav/Pictures/Walls/wallhaven-21j6og.png"
+    path = "/home/raghav/Pictures/Walls/wallhaven-21jo2y.png"
 
     [wallpaper.monitors.eDP-1]
-    path = "/home/raghav/Pictures/Walls/wallhaven-21j6og.png"
+    path = "/home/raghav/Pictures/Walls/wallhaven-21jo2y.png"

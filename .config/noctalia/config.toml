@@ -112,8 +112,9 @@ position = "center"
 orientation = "horizontal"
 offset_x = 0
 offset_y = 0
-scale = 1.0
-background_opacity = 0.55
+scale = 1.5
+background_opacity = 0.88
+border = true
 
 [location]
 auto_locate = false

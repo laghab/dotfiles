@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Toggle Noctalia top bar between persistent (off) and auto-hide on hover (on).
+set -euo pipefail
+
+state_file="${XDG_RUNTIME_DIR:-/tmp}/noctalia-bar-autohide.state"
+current="$(cat "$state_file" 2>/dev/null || echo "off")"
+
+if [[ "$current" == "on" ]]; then
+    noctalia msg bar-auto-hide-set off default
+    echo "off" > "$state_file"
+else
+    noctalia msg bar-auto-hide-set on default
+    echo "on" > "$state_file"
+fi

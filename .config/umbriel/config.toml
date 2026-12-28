@@ -125,11 +125,15 @@ blur = false
 
 # Noctalia & Vicinae liquid-glass layer rules (zero grain, live content behind bar, panels & launcher)
 [[layer_rule]]
-match.namespace = "^(noctalia-(bar-[^\"]+|notification|dock|panel|attached-panel|osd|desktop-widget-[^\"]*)|vicinae.*)$"
+match.namespace = "^(noctalia-(bar-[^\"]+|notification|dock|panel|attached-panel|desktop-widget-[^\"]*)|vicinae.*)$"
 blur = true
 blur_ignore_alpha = 0.15
 blur_optimized = false
 blur_popups = true
+
+[[layer_rule]]
+match.namespace = "^noctalia-osd$"
+blur = false
 
 [keybinds]
 # Cheatsheet / Hotkey overlay (Niri: Mod+Shift+Slash)
@@ -146,7 +150,7 @@ blur_popups = true
 "Mod+Shift+X"      = { action = "spawn sh -c \"$HOME/.local/bin/eject-drives\"", repeat = false }
 "Mod+Shift+Return" = { action = "spawn noctalia msg panel-toggle wallpaper", repeat = false }
 "Mod+Shift+W"      = { action = "spawn noctalia msg wallpaper-next", repeat = false }
-"Mod+Shift+B"      = { action = "spawn noctalia msg bar-toggle default", repeat = false }
+"Mod+Shift+B"      = { action = "spawn /home/raghav/.local/bin/noctalia-bar-autohide-toggle", repeat = false }
 "Mod+Escape"       = { action = "spawn noctalia msg panel-toggle session", allow_when_inhibited = true, repeat = false }
 "Mod+P"            = { action = "spawn noctalia msg power-cycle", repeat = false }
 "XF86PowerOff"     = { action = "spawn noctalia msg panel-toggle session", allow_when_locked = true, repeat = false }
