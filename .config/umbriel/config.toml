@@ -18,13 +18,16 @@ effect = "warp"
 duration_ms = 480
 curve = "easeout"
 
-[animation.layers]
+[animation.windows_move]
 enabled = true
-duration_ms = 160
-curve = "easeout"
+curve = "spring:1,900"
 
 [animation.windows_resize]
 enabled = true
+curve = "spring:1,900"
+
+[animation.layers]
+enabled = false
 duration_ms = 160
 curve = "easeout"
 
@@ -66,6 +69,7 @@ corner_radius = 12
 
 [appearance.blur]
 enabled = true
+optimized = false
 radius = 2
 passes = 1
 noise = 0.0
@@ -85,7 +89,7 @@ numlock_toggle = true
 
 [input.touchpad]
 tap = true
-drag_lock = "off"
+drag_lock = "timeout"
 disable_while_typing = true
 natural_scroll = true
 
@@ -111,6 +115,22 @@ match.title = "^Picture.in.[Pp]icture$"
 default_floating = true
 
 [[window_rule]]
+match.app_id = "^brave-origin$"
+match.title = "^WhatsApp call"
+default_floating = true
+default_pinned = true
+default_focused = false
+default_floating_size_px = { width = 340, height = 220 }
+default_position = { anchor = "bottom_right", x = -16, y = -16 }
+opacity = 0.78
+
+[[window_rule]]
+match.app_id = "^brave-origin$"
+match.title = "^WhatsApp call"
+match.is_focused = true
+opacity = 1.0
+
+[[window_rule]]
 match.app_id = "^Spotify$"
 default_maximize = true
 
@@ -118,6 +138,7 @@ default_maximize = true
 match.app_id = "^steam_app_.*$"
 default_fullscreen = true
 allow_shortcuts_inhibit = false
+background_render = true
 
 # Keep windows unblurred; only blur Noctalia's glass bar and panels.
 [[window_rule]]
@@ -125,15 +146,11 @@ blur = false
 
 # Noctalia & Vicinae liquid-glass layer rules (zero grain, live content behind bar, panels & launcher)
 [[layer_rule]]
-match.namespace = "^(noctalia-(bar-[^\"]+|notification|dock|panel|attached-panel|desktop-widget-[^\"]*)|vicinae.*)$"
+match.namespace = "^(noctalia-(bar-[^\"]+|notification|dock|panel|attached-panel|osd|desktop-widget-[^\"]*)|vicinae.*)$"
 blur = true
 blur_ignore_alpha = 0.15
 blur_optimized = false
 blur_popups = true
-
-[[layer_rule]]
-match.namespace = "^noctalia-osd$"
-blur = false
 
 [keybinds]
 # Cheatsheet / Hotkey overlay (Niri: Mod+Shift+Slash)
@@ -250,6 +267,7 @@ blur = false
 
 "Mod+Shift+Space" = { action = "window-toggle-floating", repeat = false }
 "Mod+Shift+V"     = { action = "window-focus-switch-floating", repeat = false }
+"Mod+Shift+P"     = { action = "window-toggle-pinned", repeat = false }
 "Mod+W"           = { action = "column-toggle-tabbed", repeat = false }
 
 # Screenshots (clipboard + preview with optional Save to ~/Pictures/Screenshots; Mod+Shift+S saves directly)
@@ -261,10 +279,15 @@ blur = false
 
 # Session & Power
 "Mod+Shift+E"  = { action = "session-quit", allow_when_inhibited = true, repeat = false }
-"Mod+Shift+P"  = { action = "dpms-off", repeat = false }
+"Mod+Alt+P"    = { action = "dpms-off", repeat = false }
 "Ctrl+Shift+2" = { action = "spawn gdbus call --session --dest com.t3tools.T3Code.SnapShot --object-path /com/t3tools/SnapShot --method com.t3tools.SnapShot.Capture", repeat = false }
 
 # --- Umbriel extras (unused keys, won't conflict with your Niri binds) ---
+"Alt+Tab"          = { action = "spawn noctalia msg window-switcher hold all", repeat = false }
+"Alt+Shift+Tab"    = { action = "spawn noctalia msg window-switcher hold all reverse", repeat = false }
 "Mod+Shift+O"      = { action = "overview-toggle spread", repeat = false }
 "Mod+Alt+G"        = { action = "spawn /home/raghav/.local/bin/umbriel-cycle-layout", repeat = false }
 "Mod+Shift+Escape" = { action = "shortcuts-inhibit-toggle", allow_when_inhibited = true, repeat = false }
+
+[include.optional]
+files = ["noctalia.toml"]

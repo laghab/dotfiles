@@ -143,13 +143,13 @@ enabled = [ "raghav/fun-clock", "noctalia/notes", "noctalia/umbriel-companion" ]
 [shell]
 avatar_path = "/home/raghav/Pictures/Screenshots/Screenshot from 2026-11-11 13-47-58.png"
 corner_radius_scale = 1.0
+umbriel_audio_provider_enabled = true
 
     [shell.launcher]
     app_grid = true
     category_icons_only = true
     compact = false
     default_view = "all"
-    layout = "full"
     sort_by_usage = false
     width = 620
 
@@ -157,6 +157,7 @@ corner_radius_scale = 1.0
     control_center_placement = "floating"
     control_center_position = "top_right"
     floating_layer = "top"
+    launcher_position = "bottom_center"
     transparency_mode = "glass"
 
     [shell.screen_corners]
@@ -170,7 +171,7 @@ source = "wallpaper"
 wallpaper_scheme = "m3-tonal-spot"
 
     [theme.templates]
-    builtin_ids = [ "gtk3", "gtk4", "kcolorscheme", "luciole" ]
+    builtin_ids = [ "gtk3", "gtk4", "kcolorscheme", "luciole", "umbriel" ]
     community_ids = [
         "claude-code",
         "brave-origin",
@@ -187,11 +188,14 @@ wallpaper_scheme = "m3-tonal-spot"
 [wallpaper]
 directory = "/home/raghav/Pictures/Walls"
 
+    [wallpaper.automation]
+    interval_seconds = 2000
+
     [wallpaper.default]
-    path = "/home/raghav/Pictures/Walls/wallhaven-21jo2y.png"
+    path = "/home/raghav/Pictures/Walls/wallhaven-vp2dxl.png"
 
     [wallpaper.last]
-    path = "/home/raghav/Pictures/Walls/wallhaven-21jo2y.png"
+    path = "/home/raghav/Pictures/Walls/wallhaven-vp2dxl.png"
 
     [wallpaper.monitors.eDP-1]
-    path = "/home/raghav/Pictures/Walls/wallhaven-21jo2y.png"
+    path = "/home/raghav/Pictures/Walls/wallhaven-vp2dxl.png"

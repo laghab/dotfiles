@@ -107,14 +107,12 @@ type = "bluetooth"
 show_label = false
 
 [osd]
-hide_delay_ms = 980
-position = "center"
-orientation = "horizontal"
-offset_x = 0
-offset_y = 0
-scale = 1.5
-background_opacity = 0.88
+background_opacity = 0.32
 border = true
+border_color = "outline_variant"
+border_width = 1.0
+offset_x = 0
+offset_y = 8
 
 [location]
 auto_locate = false

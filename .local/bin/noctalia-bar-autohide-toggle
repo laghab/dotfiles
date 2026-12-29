@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Toggle Noctalia top bar between persistent (off) and auto-hide on hover (on).
+# Toggle Noctalia top bar between persistent (with reserved space) and auto-hide (hover to reveal, space released).
 set -euo pipefail
 
-state_file="${XDG_RUNTIME_DIR:-/tmp}/noctalia-bar-autohide.state"
-current="$(cat "$state_file" 2>/dev/null || echo "off")"
+lock_file="${XDG_RUNTIME_DIR:-/tmp}/noctalia-bar-autohide.lock"
+exec 9>"$lock_file"
+flock -n 9 || exit 0
 
-if [[ "$current" == "on" ]]; then
-    noctalia msg bar-auto-hide-set off default
-    echo "off" > "$state_file"
+current="$(noctalia msg config-get bar.default.auto_hide)"
+
+if [[ "$current" == "true" ]]; then
+    noctalia msg config-set bar.default.reserve_space true >/dev/null
+    noctalia msg config-set bar.default.auto_hide false >/dev/null
 else
-    noctalia msg bar-auto-hide-set on default
-    echo "on" > "$state_file"
+    noctalia msg config-set bar.default.auto_hide true >/dev/null
+    noctalia msg config-set bar.default.reserve_space false >/dev/null
 fi
