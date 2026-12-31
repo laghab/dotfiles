@@ -165,7 +165,7 @@ blur_popups = true
 "Mod+P"            = { action = "spawn noctalia msg power-cycle", repeat = false }
 "XF86PowerOff"     = { action = "spawn noctalia msg panel-toggle session", allow_when_locked = true, repeat = false }
 "Mod+Alt+L"        = { action = "spawn noctalia msg session lock", allow_when_inhibited = true, repeat = false }
-"Ctrl+Space"       = { action = "spawn /home/raghav/.local/bin/flowdictate press", release = "spawn /home/raghav/.local/bin/flowdictate release", repeat = false }
+"Ctrl+Alt+Space"   = { action = "spawn /home/raghav/.local/bin/flowdictate press", release = "spawn /home/raghav/.local/bin/flowdictate release", repeat = false }
 
 # Media and brightness keys
 "XF86AudioRaiseVolume"  = { action = "spawn wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 0.05+", allow_when_locked = true }

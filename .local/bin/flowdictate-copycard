@@ -48,24 +48,25 @@ window {
   background: transparent;
 }
 .card {
-  background: rgba(10, 11, 14, 0.96);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 22px;
+  background: rgba(24, 22, 19, 0.96);
+  border: 1px solid rgba(239, 234, 225, 0.14);
+  border-top: 2px solid #cf8bf3;
+  border-radius: 20px;
   padding: 16px 18px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
 }
 .title {
-  color: #f4f6fa;
+  color: #EFEAE1;
   font-size: 13.5px;
   font-weight: 700;
 }
 .body {
-  color: #a9b1c2;
+  color: #A9A093;
   font-size: 13.5px;
   line-height: 1.45;
 }
 .icon-bars {
-  color: #f4f6fa;
+  color: #a770ef;
   font-size: 14px;
   font-weight: 700;
 }
@@ -75,29 +76,31 @@ button.close-btn {
   padding: 0;
   border-radius: 999px;
   background: transparent;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  color: #d6dbe6;
+  border: 1px solid rgba(239, 234, 225, 0.22);
+  color: #A9A093;
   font-size: 13px;
 }
 button.close-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  background: rgba(207, 139, 243, 0.18);
+  border-color: #cf8bf3;
+  color: #EFEAE1;
 }
 button.copy-btn {
-  background: rgba(255, 255, 255, 0.24);
+  background: linear-gradient(90deg, #a770ef, #cf8bf3, #fdb99b);
   border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 10px;
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 600;
-  padding: 6px 16px;
+  border-radius: 999px;
+  color: #131210;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 6px 18px;
 }
 button.copy-btn:hover {
-  background: rgba(255, 255, 255, 0.34);
+  opacity: 0.92;
 }
 button.copy-btn.done {
-  background: rgba(45, 168, 120, 0.85);
-  border-color: rgba(110, 231, 183, 0.45);
+  background: #a770ef;
+  color: #f8f5ff;
+  border-color: #a770ef;
 }
 """
 

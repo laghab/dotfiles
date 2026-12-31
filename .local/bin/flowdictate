@@ -36,6 +36,7 @@ HISTORY_PATH = os.path.join(DATA_DIR, "history.jsonl")
 PID_FILE = os.path.join(STATE_DIR, "record.pid")
 AUDIO_FILE = os.path.join(STATE_DIR, "recording.wav")
 PRESS_FILE = os.path.join(STATE_DIR, "last_press")
+RELEASE_FILE = os.path.join(STATE_DIR, "last_release")
 LOCK_FILE = os.path.join(STATE_DIR, "handsfree")
 PILL_STATE_FILE = os.path.join(STATE_DIR, "pill_state.json")
 PILL_PID_FILE = os.path.join(STATE_DIR, "pill.pid")
@@ -561,48 +562,73 @@ def cmd_toggle(cfg):
         start_recording(cfg)
 
 
+def read_ts(path):
+    try:
+        return float(open(path).read().strip())
+    except Exception:
+        return 0.0
+
+
+def write_ts(path, val):
+    ensure_dirs()
+    with open(path, "w") as f:
+        f.write(str(val))
+
+
 def cmd_press(cfg):
     now = time.time()
-    last = 0.0
-    if os.path.exists(PRESS_FILE):
-        try:
-            last = float(open(PRESS_FILE).read().strip())
-        except Exception:
-            pass
-    with open(PRESS_FILE, "w") as f:
-        f.write(str(now))
+    last_press = read_ts(PRESS_FILE)
+    write_ts(PRESS_FILE, now)
 
     if is_recording():
-        # Quick second tap locks into hands-free mode
-        if not os.path.exists(LOCK_FILE) and (now - last) <= cfg.get("double_tap_window_s", 0.40):
-            open(LOCK_FILE, "w").close()
-            eff = resolve_app_config(cfg)
-            show_pill("handsfree", eff["_profile"])
-            return
-        # Otherwise, pressing again stops & transcribes
+        # Pressing again while recording (hands-free) stops & transcribes
         stop_and_process(cfg)
         return
 
+    # Double-tap within window -> lock hands-free & start immediately
+    if (now - last_press) <= cfg.get("double_tap_window_s", 0.40):
+        ensure_dirs()
+        open(LOCK_FILE, "w").close()
+        if start_recording(cfg):
+            eff = resolve_app_config(cfg)
+            show_pill("handsfree", eff["_profile"])
+        return
+
+    # First press: delay starting mic/pill slightly so accidental single taps do nothing at all
+    hold_delay = min(0.20, max(0.10, cfg.get("hold_threshold_s", 0.25) - 0.05))
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "_hold_start", str(now), str(hold_delay)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def cmd_hold_start(cfg, press_token, wait_s):
+    time.sleep(wait_s)
+    if is_recording() or os.path.exists(LOCK_FILE):
+        return
+    try:
+        if open(PRESS_FILE).read().strip() != press_token:
+            return
+    except Exception:
+        return
+    # If released before the hold delay elapsed, it was just a single tap — do nothing!
+    if read_ts(RELEASE_FILE) >= float(press_token):
+        return
     start_recording(cfg)
 
 
 def cmd_release(cfg):
+    now = time.time()
+    write_ts(RELEASE_FILE, now)
     if not is_recording():
         return
     # If locked in hands-free mode, releasing does nothing
     if os.path.exists(LOCK_FILE):
         return
-    now = time.time()
-    press_ts = now
-    if os.path.exists(PRESS_FILE):
-        try:
-            press_ts = float(open(PRESS_FILE).read().strip())
-        except Exception:
-            pass
-    held = now - press_ts
-    if held >= cfg.get("hold_threshold_s", 0.25):
-        stop_and_process(cfg)
-    # Short tap: keep recording briefly in case of a double-tap; user can tap again to stop
+    # Hold-to-speak released -> stop & process
+    stop_and_process(cfg)
 
 
 def cmd_cancel(cfg):
@@ -621,6 +647,9 @@ def main():
         cmd_press(cfg)
     elif cmd == "release":
         cmd_release(cfg)
+    elif cmd == "_hold_start":
+        if len(sys.argv) >= 4:
+            cmd_hold_start(cfg, sys.argv[2], float(sys.argv[3]))
     elif cmd == "cancel":
         cmd_cancel(cfg)
     elif cmd == "status":
