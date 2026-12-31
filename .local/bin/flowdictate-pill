@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""
+flowdictate-pill — Minimal native Wayland floating dictation pill (GTK4 + gtk4-layer-shell).
+Wispr-Flow-style capsule pinned bottom-center, never steals keyboard focus, 0% idle overhead.
+"""
+
+import json
+import math
+import os
+import signal
+import struct
+import sys
+import time
+
+LAYER_SHELL_SO = "/usr/lib/libgtk4-layer-shell.so"
+if (
+    os.path.exists(LAYER_SHELL_SO)
+    and LAYER_SHELL_SO not in os.environ.get("LD_PRELOAD", "")
+):
+    env = os.environ.copy()
+    prev = env.get("LD_PRELOAD", "").strip()
+    env["LD_PRELOAD"] = f"{LAYER_SHELL_SO}:{prev}" if prev else LAYER_SHELL_SO
+    os.execve(sys.executable, [sys.executable] + sys.argv, env)
+
+import cairo
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
+
+RUN_DIR = os.environ.get("XDG_RUNTIME_DIR", f"/tmp/flowdictate-{os.getuid()}")
+STATE_DIR = os.path.join(RUN_DIR, "flowdictate")
+STATE_FILE = os.path.join(STATE_DIR, "pill_state.json")
+AUDIO_FILE = os.path.join(STATE_DIR, "recording.wav")
+PILL_PID_FILE = os.path.join(STATE_DIR, "pill.pid")
+
+NUM_BARS = 9
+TICK_MS = 25  # ~40 fps — silky pop animations, ultra-light CPU
+POP_IN_S = 0.20
+POP_OUT_S = 0.16
+
+
+def ease_out_back(t):
+    """Smooth springy pop-in easing (0..1 -> 0..~1.04..1)."""
+    t = max(0.0, min(1.0, t))
+    c1 = 1.45
+    c3 = c1 + 1.0
+    return 1.0 + c3 * ((t - 1.0) ** 3) + c1 * ((t - 1.0) ** 2)
+
+
+def ease_in_cubic(t):
+    t = max(0.0, min(1.0, t))
+    return t * t * t
+
+
+def read_state():
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {"mode": "hide"}
+
+
+def read_audio_level():
+    """Read RMS level of the most recent ~60ms from recording.wav (returns 0.0..1.0)."""
+    try:
+        size = os.path.getsize(AUDIO_FILE)
+        if size <= 44:
+            return 0.0
+        chunk_bytes = 1920  # ~60ms @ 16kHz mono s16
+        start = max(44, size - chunk_bytes)
+        with open(AUDIO_FILE, "rb") as f:
+            f.seek(start)
+            data = f.read(size - start)
+        n = len(data) // 2
+        if n == 0:
+            return 0.0
+        samples = struct.unpack(f"<{n}h", data[: n * 2])
+        rms = math.sqrt(sum(s * s for s in samples) / n) / 32768.0
+        # Calibrated for quiet PipeWire echo-cancelled mics (speech ~0.004-0.012 RMS)
+        noise_floor = 0.0010
+        if rms <= noise_floor:
+            return 0.0
+        level = min(1.0, ((rms - noise_floor) * 110.0) ** 0.65)
+        return level
+    except Exception:
+        return 0.0
+
+
+def rounded_rect(ctx, x, y, w, h, r):
+    r = min(r, w / 2.0, h / 2.0)
+    ctx.new_sub_path()
+    ctx.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    ctx.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    ctx.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    ctx.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    ctx.close_path()
+
+
+class PillWindow(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app)
+        self.set_decorated(False)
+        self.set_resizable(False)
+        self.set_can_focus(False)
+        self.set_focusable(False)
+
+        # Transparent window background via CSS
+        css = Gtk.CssProvider()
+        css.load_from_data(b"window { background-color: transparent; }")
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+        # Layer shell: overlay, bottom-center, never steals keyboard focus
+        Gtk4LayerShell.init_for_window(self)
+        Gtk4LayerShell.set_namespace(self, "flowdictate-pill")
+        Gtk4LayerShell.set_layer(self, Gtk4LayerShell.Layer.OVERLAY)
+        Gtk4LayerShell.set_anchor(self, Gtk4LayerShell.Edge.BOTTOM, True)
+        Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.BOTTOM, 26)
+        Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.NONE)
+        Gtk4LayerShell.set_exclusive_zone(self, -1)
+
+        self.mode = "listening"
+        self.profile = "default"
+        self.phase = 0.0
+        self.level = 0.0
+        self.bar_heights = [0.18] * NUM_BARS
+        self.start_ts = time.time()
+        self.anim = 0.0  # 0.0 = hidden, 1.0 = fully visible
+        self.hiding = False
+
+        self.area = Gtk.DrawingArea()
+        self.area.set_content_width(196)
+        self.area.set_content_height(64)
+        self.area.set_draw_func(self.on_draw)
+        self.set_child(self.area)
+
+        GLib.timeout_add(TICK_MS, self.on_tick)
+
+    def on_tick(self):
+        st = read_state()
+        mode = st.get("mode", "hide")
+        dt = TICK_MS / 1000.0
+
+        # Safety auto-exit after 5 minutes so an orphan pill can never stay stuck
+        if time.time() - self.start_ts > 300:
+            self.get_application().quit()
+            return False
+
+        if mode == "hide":
+            self.hiding = True
+            self.anim = max(0.0, self.anim - dt / POP_OUT_S)
+            self.area.queue_draw()
+            if self.anim <= 0.001:
+                self.get_application().quit()
+                return False
+            return True
+
+        # Active (or revived mid-pop-out)
+        self.hiding = False
+        self.anim = min(1.0, self.anim + dt / POP_IN_S)
+        self.mode = mode
+        self.profile = st.get("profile", "default") or "default"
+        self.phase += 0.14
+
+        if self.mode in ("listening", "handsfree"):
+            raw_lvl = read_audio_level()
+            self.level = self.level * 0.45 + raw_lvl * 0.55
+            # Center-weighted wave envelope that reacts smoothly to voice
+            mid = (NUM_BARS - 1) / 2.0
+            for i in range(NUM_BARS):
+                dist = abs(i - mid) / max(1.0, mid)
+                bell = 1.0 - 0.52 * dist
+                wave_mod = 0.65 + 0.35 * math.sin(self.phase * 1.9 + i * 0.85)
+                idle = 0.13 + 0.07 * math.sin(self.phase * 0.9 + i * 0.7)
+                target = max(idle, min(1.0, self.level * bell * wave_mod * 1.15))
+                self.bar_heights[i] = self.bar_heights[i] * 0.45 + target * 0.55
+        self.area.queue_draw()
+        return True
+
+    def on_draw(self, _area, ctx, width, height):
+        # Clear completely transparent
+        ctx.set_operator(cairo.OPERATOR_CLEAR)
+        ctx.paint()
+        ctx.set_operator(cairo.OPERATOR_OVER)
+
+        if self.anim <= 0.001:
+            return
+
+        # Compute pop-in / pop-out transform
+        if self.hiding:
+            e = 1.0 - ease_in_cubic(1.0 - self.anim)
+            scale = 0.78 + 0.22 * e
+            slide_y = (1.0 - e) * 14.0
+            alpha = max(0.0, min(1.0, e))
+        else:
+            e = ease_out_back(self.anim)
+            scale = 0.74 + 0.26 * e
+            slide_y = (1.0 - min(1.0, self.anim * 1.15)) * 14.0
+            alpha = max(0.0, min(1.0, self.anim * 1.6))
+
+        # Compute pill width based on mode + optional profile tag
+        show_tag = self.profile not in ("default", "")
+        if self.mode == "transcribing":
+            pill_w = 136
+        else:
+            pill_w = 132 if show_tag else 96
+        pill_h = 34
+        cx_win = width / 2.0
+        cy_win = height / 2.0 + slide_y
+
+        # Render pill onto a push_group so fade opacity applies cleanly without double-alpha seams
+        ctx.save()
+        ctx.translate(cx_win, cy_win)
+        ctx.scale(scale, scale)
+        ctx.translate(-width / 2.0, -height / 2.0)
+        ctx.push_group()
+
+        px = (width - pill_w) / 2.0
+        py = (height - pill_h) / 2.0
+
+        # Subtle drop shadow
+        rounded_rect(ctx, px, py + 2, pill_w, pill_h, pill_h / 2.0)
+        ctx.set_source_rgba(0.0, 0.0, 0.0, 0.32)
+        ctx.fill()
+
+        # Pill body (sleek dark capsule)
+        rounded_rect(ctx, px, py, pill_w, pill_h, pill_h / 2.0)
+        ctx.set_source_rgba(0.07, 0.08, 0.11, 0.92)
+        ctx.fill_preserve()
+        # Subtle inner border
+        if self.mode == "handsfree":
+            ctx.set_source_rgba(0.45, 0.72, 1.0, 0.52)
+        elif self.mode == "transcribing":
+            ctx.set_source_rgba(0.62, 0.70, 1.0, 0.48)
+        else:
+            ctx.set_source_rgba(1.0, 1.0, 1.0, 0.16)
+        ctx.set_line_width(1.1)
+        ctx.stroke()
+
+        cy = py + pill_h / 2.0
+
+        if self.mode == "transcribing":
+            # Rotating crisp arc spinner (Wispr-style processing indicator)
+            sx = px + 22
+            sr = 7.0
+            # Faint track ring
+            ctx.set_line_width(2.0)
+            ctx.set_source_rgba(1.0, 1.0, 1.0, 0.14)
+            ctx.arc(sx, cy, sr, 0, 2 * math.pi)
+            ctx.stroke()
+            # Bright animated arc
+            ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+            ctx.set_source_rgba(0.55, 0.68, 1.0, 0.98)
+            start_a = self.phase * 1.45
+            ctx.arc(sx, cy, sr, start_a, start_a + math.pi * 0.85)
+            ctx.stroke()
+
+            # Label
+            ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+            ctx.set_font_size(11.5)
+            ctx.set_source_rgba(0.92, 0.94, 0.98, 0.95)
+            ctx.move_to(px + 37, cy + 4.0)
+            ctx.show_text("Refining…")
+        else:
+            # Left status dot (pulsing gently)
+            pulse = 0.72 + 0.28 * math.sin(self.phase * 1.6)
+            dx = px + 16
+            if self.mode == "handsfree":
+                ctx.set_source_rgba(0.32, 0.82, 0.56, pulse)
+            else:
+                ctx.set_source_rgba(0.98, 0.44, 0.44, pulse)
+            ctx.arc(dx, cy, 3.2, 0, 2 * math.pi)
+            ctx.fill()
+
+            # Live waveform bars
+            bars_x = px + 28
+            bar_w = 2.6
+            gap = 3.2
+            max_h = 18.0
+            ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+            for i, h_norm in enumerate(self.bar_heights):
+                bh = max(3.5, h_norm * max_h)
+                bx = bars_x + i * (bar_w + gap)
+                by = cy - bh / 2.0
+                rounded_rect(ctx, bx, by, bar_w, bh, bar_w / 2.0)
+                if self.mode == "handsfree":
+                    ctx.set_source_rgba(0.75, 0.90, 1.0, 0.82 + 0.18 * h_norm)
+                else:
+                    ctx.set_source_rgba(0.95, 0.96, 0.99, 0.78 + 0.22 * h_norm)
+                ctx.fill()
+
+            # Subtle profile tag (e.g. prompt / raw / chat)
+            if show_tag:
+                label = self.profile[:6]
+                ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+                ctx.set_font_size(9.5)
+                ctx.set_source_rgba(0.68, 0.73, 0.84, 0.85)
+                ctx.move_to(px + 84, cy + 3.5)
+                ctx.show_text(label)
+
+        ctx.pop_group_to_source()
+        ctx.paint_with_alpha(alpha)
+        ctx.restore()
+
+
+def main():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(PILL_PID_FILE, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+
+    app = Gtk.Application(application_id="local.flowdictate.pill")
+
+    def on_activate(a):
+        win = PillWindow(a)
+        win.present()
+
+    def _quit(*_):
+        GLib.idle_add(app.quit)
+
+    signal.signal(signal.SIGTERM, _quit)
+    signal.signal(signal.SIGINT, _quit)
+
+    app.connect("activate", on_activate)
+    try:
+        app.run([])
+    finally:
+        try:
+            os.remove(PILL_PID_FILE)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,634 @@
+#!/usr/bin/env python3
+"""
+flowdictate — Lightweight native Wayland dictation with Groq Whisper + LLM cleanup.
+Zero Electron, zero pip dependencies. Uses PipeWire, wl-copy, wtype, notify-send.
+
+Commands:
+  flowdictate toggle    Start/stop recording (simple hands-free toggle)
+  flowdictate press     Key-down handler (supports hold-to-talk + double-tap hands-free)
+  flowdictate release   Key-up handler (pairs with `press`)
+  flowdictate cancel    Cancel current recording without transcribing
+  flowdictate status    Print current recording state
+"""
+
+import json
+import math
+import os
+import signal
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+import wave
+
+CONFIG_DIR = os.path.expanduser("~/.config/flowdictate")
+DATA_DIR = os.path.expanduser("~/.local/share/flowdictate")
+RUN_DIR = os.environ.get("XDG_RUNTIME_DIR", f"/tmp/flowdictate-{os.getuid()}")
+STATE_DIR = os.path.join(RUN_DIR, "flowdictate")
+
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+KEY_PATH = os.path.join(CONFIG_DIR, "groq_api_key")
+HISTORY_PATH = os.path.join(DATA_DIR, "history.jsonl")
+
+PID_FILE = os.path.join(STATE_DIR, "record.pid")
+AUDIO_FILE = os.path.join(STATE_DIR, "recording.wav")
+PRESS_FILE = os.path.join(STATE_DIR, "last_press")
+LOCK_FILE = os.path.join(STATE_DIR, "handsfree")
+PILL_STATE_FILE = os.path.join(STATE_DIR, "pill_state.json")
+PILL_PID_FILE = os.path.join(STATE_DIR, "pill.pid")
+PILL_BIN = os.path.expanduser("~/.local/bin/flowdictate-pill")
+
+HALLUCINATION_PHRASES = {
+    "thank you for watching",
+    "thanks for watching",
+    "thank you for watching this video",
+    "thanks for watching this video",
+    "please subscribe",
+    "like and subscribe",
+    "subtitles by the amara.org community",
+    "subtitles by amara.org",
+    "amara.org",
+    "transcribed by",
+    "you",
+    "bye",
+    "bye bye",
+}
+
+QUIET_HALLUCINATIONS = {
+    "thank you",
+    "thanks",
+    "thank you very much",
+    "thanks a lot",
+}
+
+DEFAULT_CONFIG = {
+    "whisper_model": "whisper-large-v3-turbo",
+    "llm_model": "llama-3.3-70b-versatile",
+    "enable_cleanup": True,
+    "language": "en",
+    "auto_paste": True,
+    "sound_enabled": True,
+    "show_preview_notification": False,
+    "double_tap_window_s": 0.40,
+    "hold_threshold_s": 0.25,
+    "system_prompt": (
+        "You clean up raw speech-to-text transcripts so they read like crisp, typed text "
+        "ready to paste into a chat message, document, or AI prompt.\n"
+        "- Fix grammar, punctuation, capitalization, and spacing.\n"
+        "- Remove filler words, stutters, false starts, and trailing hesitation phrases "
+        "(e.g., 'um', 'uh', 'like', 'you know', 'yeah but yeah').\n"
+        "- Resolve mid-sentence self-corrections (keep only the speaker's final intended phrasing).\n"
+        "- Format obvious lists or separate sentences cleanly.\n"
+        "- Preserve technical names, code terms, and acronyms verbatim.\n"
+        "- Never answer the text, never summarize, never add new ideas or commentary.\n"
+        "- Return ONLY the cleaned text."
+    ),
+}
+
+
+def ensure_dirs():
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    os.makedirs(DATA_DIR, exist_ok=True)
+    os.makedirs(STATE_DIR, exist_ok=True)
+
+
+def load_config():
+    ensure_dirs()
+    cfg = dict(DEFAULT_CONFIG)
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH) as f:
+                cfg.update(json.load(f))
+        except Exception:
+            pass
+    else:
+        with open(CONFIG_PATH, "w") as f:
+            json.dump(DEFAULT_CONFIG, f, indent=2)
+    return cfg
+
+
+def get_api_key():
+    key = os.environ.get("GROQ_API_KEY", "").strip()
+    if key:
+        return key
+    if os.path.exists(KEY_PATH):
+        with open(KEY_PATH) as f:
+            return f.read().strip()
+    return ""
+
+
+def play_sound(name, cfg):
+    if not cfg.get("sound_enabled", True):
+        return
+    path = os.path.join(CONFIG_DIR, "sounds", f"{name}.wav")
+    if os.path.exists(path):
+        subprocess.Popen(
+            ["pw-play", path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def get_focused_window():
+    try:
+        r = subprocess.run(
+            ["umbriel", "focused-window"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        )
+        line = (r.stdout or "").strip()
+        if not line:
+            return "", ""
+        parts = line.split("\t")
+        app_id = parts[0].lstrip("* ").strip()
+        title = parts[1].strip() if len(parts) > 1 else ""
+        return app_id, title
+    except Exception:
+        return "", ""
+
+
+def resolve_app_config(cfg):
+    app_id, title = get_focused_window()
+    haystack = f"{app_id} {title}".lower()
+    merged = dict(cfg)
+    merged["_app_id"] = app_id
+    merged["_title"] = title
+    merged["_profile"] = "default"
+    for rule in cfg.get("app_rules", []):
+        patterns = rule.get("match", [])
+        if isinstance(patterns, str):
+            patterns = [patterns]
+        if any(p.lower() in haystack for p in patterns):
+            for k, v in rule.items():
+                if k != "match":
+                    merged[k] = v
+            merged["_profile"] = rule.get("name", "custom")
+            break
+    if merged.get("mode") == "raw":
+        merged["enable_cleanup"] = False
+    return merged
+
+
+def write_pill_state(mode, profile="default"):
+    try:
+        ensure_dirs()
+        tmp = PILL_STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"mode": mode, "profile": profile, "ts": time.time()}, f)
+        os.replace(tmp, PILL_STATE_FILE)
+    except Exception:
+        pass
+
+
+def is_pill_alive():
+    if not os.path.exists(PILL_PID_FILE):
+        return False
+    try:
+        pid = int(open(PILL_PID_FILE).read().strip())
+        os.kill(pid, 0)
+        return True
+    except (ValueError, ProcessLookupError, PermissionError):
+        return False
+
+
+def show_pill(mode, profile="default"):
+    write_pill_state(mode, profile)
+    if os.path.exists(PILL_BIN) and not is_pill_alive():
+        env = os.environ.copy()
+        so = "/usr/lib/libgtk4-layer-shell.so"
+        if os.path.exists(so) and so not in env.get("LD_PRELOAD", ""):
+            prev = env.get("LD_PRELOAD", "").strip()
+            env["LD_PRELOAD"] = f"{so}:{prev}" if prev else so
+        subprocess.Popen(
+            [PILL_BIN],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+
+def hide_pill():
+    write_pill_state("hide")
+
+
+def analyze_audio_energy(path):
+    """Return (duration_s, peak_frame_rms, overall_rms) for 16kHz mono s16 WAV."""
+    try:
+        with wave.open(path, "rb") as wf:
+            n_frames = wf.getnframes()
+            rate = wf.getframerate() or 16000
+            raw = wf.readframes(n_frames)
+        n = len(raw) // 2
+        if n == 0:
+            return 0.0, 0.0, 0.0
+        samples = struct.unpack(f"<{n}h", raw[: n * 2])
+        overall = math.sqrt(sum(s * s for s in samples) / n) / 32768.0
+        frame_len = max(1, int(rate * 0.05))  # 50ms windows
+        peaks = []
+        for i in range(0, n, frame_len):
+            chunk = samples[i : i + frame_len]
+            if not chunk:
+                continue
+            r = math.sqrt(sum(s * s for s in chunk) / len(chunk)) / 32768.0
+            peaks.append(r)
+        peak_rms = max(peaks) if peaks else 0.0
+        return n / rate, peak_rms, overall
+    except Exception:
+        return 1.0, 1.0, 1.0  # fail open so valid audio isn't dropped
+
+
+def is_silence_hallucination(text, duration_s, peak_rms):
+    cleaned = text.strip().lower().strip(".,!?…\"' ")
+    if not cleaned:
+        return True
+    if cleaned in HALLUCINATION_PHRASES:
+        return True
+    # Only drop standalone "thank you" / "thanks" if the audio was short or quiet
+    if cleaned in QUIET_HALLUCINATIONS and (peak_rms < 0.012 or duration_s < 1.8):
+        return True
+    return False
+
+
+def show_osd(icon, text):
+    try:
+        subprocess.Popen(
+            ["noctalia", "msg", "osd-show", icon, text],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
+def notify(title, body="", urgency="normal", timeout_ms=2500):
+    try:
+        subprocess.Popen(
+            ["notify-send", "-a", "FlowDictate", "-u", urgency, "-t", str(timeout_ms), title, body],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
+def is_recording():
+    if not os.path.exists(PID_FILE):
+        return False
+    try:
+        pid = int(open(PID_FILE).read().strip())
+        os.kill(pid, 0)
+        return True
+    except (ValueError, ProcessLookupError, PermissionError):
+        try:
+            os.remove(PID_FILE)
+        except OSError:
+            pass
+        return False
+
+
+def start_recording(cfg):
+    ensure_dirs()
+    if not get_api_key():
+        play_sound("error", cfg)
+        notify(
+            "Groq API key missing",
+            f"Add your key to {KEY_PATH}",
+            urgency="critical",
+            timeout_ms=5000,
+        )
+        return False
+
+    try:
+        if os.path.exists(AUDIO_FILE):
+            os.remove(AUDIO_FILE)
+    except OSError:
+        pass
+
+    proc = subprocess.Popen(
+        ["pw-record", "--rate", "16000", "--channels", "1", "--format", "s16", AUDIO_FILE],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    with open(PID_FILE, "w") as f:
+        f.write(str(proc.pid))
+    play_sound("start", cfg)
+    eff = resolve_app_config(cfg)
+    show_pill("listening", eff["_profile"])
+    return True
+
+
+def stop_recorder_process():
+    if not os.path.exists(PID_FILE):
+        return False
+    try:
+        pid = int(open(PID_FILE).read().strip())
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(25):
+            try:
+                os.kill(pid, 0)
+                time.sleep(0.02)
+            except ProcessLookupError:
+                break
+    except (ValueError, ProcessLookupError, PermissionError):
+        pass
+    for p in (PID_FILE, LOCK_FILE):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    return True
+
+
+def encode_multipart(fields, file_field, file_path):
+    boundary = f"----FlowDictate{uuid.uuid4().hex}"
+    body = bytearray()
+    for name, value in fields.items():
+        body.extend(f"--{boundary}\r\n".encode())
+        body.extend(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode())
+        body.extend(f"{value}\r\n".encode())
+    filename = os.path.basename(file_path)
+    body.extend(f"--{boundary}\r\n".encode())
+    body.extend(
+        f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'.encode()
+    )
+    body.extend(b"Content-Type: audio/wav\r\n\r\n")
+    with open(file_path, "rb") as f:
+        body.extend(f.read())
+    body.extend(f"\r\n--{boundary}--\r\n".encode())
+    return bytes(body), f"multipart/form-data; boundary={boundary}"
+
+
+def groq_transcribe(audio_path, api_key, cfg):
+    fields = {
+        "model": cfg.get("whisper_model", "whisper-large-v3-turbo"),
+        "response_format": "json",
+    }
+    lang = cfg.get("language", "").strip()
+    if lang:
+        fields["language"] = lang
+    prompt = cfg.get("whisper_prompt", "").strip()
+    if prompt:
+        fields["prompt"] = prompt
+
+    body, content_type = encode_multipart(fields, "file", audio_path)
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/audio/transcriptions",
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": content_type,
+            "User-Agent": "flowdictate/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return (data.get("text") or "").strip()
+
+
+def groq_cleanup(raw_text, api_key, cfg):
+    payload = json.dumps(
+        {
+            "model": cfg.get("llm_model", "llama-3.3-70b-versatile"),
+            "temperature": 0.0,
+            "messages": [
+                {"role": "system", "content": cfg["system_prompt"]},
+                {"role": "user", "content": f"<transcript>\n{raw_text}\n</transcript>"},
+            ],
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/chat/completions",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "flowdictate/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    cleaned = data["choices"][0]["message"]["content"].strip()
+    if cleaned.startswith("<transcript>") and cleaned.endswith("</transcript>"):
+        cleaned = cleaned[len("<transcript>") : -len("</transcript>")].strip()
+    return cleaned or raw_text
+
+
+def save_history(raw_text, final_text, cfg, duration_s=None):
+    try:
+        entry = {
+            "ts": time.time(),
+            "whisper_model": cfg.get("whisper_model"),
+            "llm_model": cfg.get("llm_model") if cfg.get("enable_cleanup") else None,
+            "profile": cfg.get("_profile", "default"),
+            "app_id": cfg.get("_app_id", ""),
+            "duration_s": round(duration_s, 2) if duration_s is not None else None,
+            "raw": raw_text,
+            "text": final_text,
+        }
+        with open(HISTORY_PATH, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+    except Exception:
+        pass
+
+
+COPYCARD_BIN = os.path.expanduser("~/.local/bin/flowdictate-copycard")
+
+
+def show_copy_card(text, title="Couldn't confirm the paste. Your text is copied"):
+    if os.path.exists(COPYCARD_BIN):
+        env = os.environ.copy()
+        so = "/usr/lib/libgtk4-layer-shell.so"
+        if os.path.exists(so) and so not in env.get("LD_PRELOAD", ""):
+            prev = env.get("LD_PRELOAD", "").strip()
+            env["LD_PRELOAD"] = f"{so}:{prev}" if prev else so
+        subprocess.Popen(
+            [COPYCARD_BIN, title, text],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    else:
+        notify(title, text[:140], timeout_ms=4000)
+
+
+def copy_and_paste(text, cfg):
+    # Always copy to clipboard first so text is never lost
+    try:
+        subprocess.run(["wl-copy", "--", text], check=True, timeout=3)
+    except Exception as e:
+        notify("Clipboard failed", str(e), urgency="critical")
+        return
+
+    if not cfg.get("auto_paste", True):
+        show_copy_card(text, "Your text is copied")
+        return
+
+    # If no window is focused at all, wtype would silently drop Ctrl+V — show the Copy card!
+    if not cfg.get("_app_id"):
+        show_copy_card(text, "Couldn't confirm the paste. Your text is copied")
+        return
+
+    time.sleep(0.05)
+    pasted = False
+    try:
+        r = subprocess.run(
+            ["wtype", "-M", "ctrl", "v", "-m", "ctrl"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        pasted = r.returncode == 0
+    except Exception:
+        pasted = False
+
+    if not pasted:
+        # Wispr-style floating Copy card when auto-paste fails
+        show_copy_card(text, "Couldn't confirm the paste. Your text is copied")
+    elif cfg.get("show_preview_notification", False):
+        notify("Pasted", text[:140], timeout_ms=1500)
+
+
+def stop_and_process(cfg):
+    if not stop_recorder_process():
+        return
+    eff = resolve_app_config(cfg)
+    play_sound("stop", eff)
+
+    if not os.path.exists(AUDIO_FILE) or os.path.getsize(AUDIO_FILE) < 4000:
+        hide_pill()
+        return
+
+    duration_s, peak_rms, _overall_rms = analyze_audio_energy(AUDIO_FILE)
+    if peak_rms < 0.0020:
+        # Essentially silent — skip Groq completely (saves quota + prevents hallucinations)
+        hide_pill()
+        return
+
+    show_pill("transcribing", eff["_profile"])
+
+    api_key = get_api_key()
+    if not api_key:
+        hide_pill()
+        notify("Groq API key missing", f"Add your key to {KEY_PATH}", urgency="critical")
+        return
+
+    try:
+        raw_text = groq_transcribe(AUDIO_FILE, api_key, eff)
+    except urllib.error.HTTPError as e:
+        hide_pill()
+        play_sound("error", eff)
+        detail = e.read().decode("utf-8", errors="ignore")[:180]
+        notify(f"Groq error ({e.code})", detail or str(e), urgency="critical", timeout_ms=5000)
+        return
+    except Exception as e:
+        hide_pill()
+        play_sound("error", eff)
+        notify("Transcription failed", str(e), urgency="critical", timeout_ms=5000)
+        return
+
+    if not raw_text or is_silence_hallucination(raw_text, duration_s, peak_rms):
+        hide_pill()
+        return
+
+    final_text = raw_text
+    if eff.get("enable_cleanup", True):
+        try:
+            final_text = groq_cleanup(raw_text, api_key, eff)
+        except Exception:
+            # Never lose words if cleanup fails
+            final_text = raw_text
+
+    hide_pill()
+    save_history(raw_text, final_text, eff, duration_s=duration_s)
+    copy_and_paste(final_text, eff)
+
+
+def cmd_toggle(cfg):
+    if is_recording():
+        stop_and_process(cfg)
+    else:
+        start_recording(cfg)
+
+
+def cmd_press(cfg):
+    now = time.time()
+    last = 0.0
+    if os.path.exists(PRESS_FILE):
+        try:
+            last = float(open(PRESS_FILE).read().strip())
+        except Exception:
+            pass
+    with open(PRESS_FILE, "w") as f:
+        f.write(str(now))
+
+    if is_recording():
+        # Quick second tap locks into hands-free mode
+        if not os.path.exists(LOCK_FILE) and (now - last) <= cfg.get("double_tap_window_s", 0.40):
+            open(LOCK_FILE, "w").close()
+            eff = resolve_app_config(cfg)
+            show_pill("handsfree", eff["_profile"])
+            return
+        # Otherwise, pressing again stops & transcribes
+        stop_and_process(cfg)
+        return
+
+    start_recording(cfg)
+
+
+def cmd_release(cfg):
+    if not is_recording():
+        return
+    # If locked in hands-free mode, releasing does nothing
+    if os.path.exists(LOCK_FILE):
+        return
+    now = time.time()
+    press_ts = now
+    if os.path.exists(PRESS_FILE):
+        try:
+            press_ts = float(open(PRESS_FILE).read().strip())
+        except Exception:
+            pass
+    held = now - press_ts
+    if held >= cfg.get("hold_threshold_s", 0.25):
+        stop_and_process(cfg)
+    # Short tap: keep recording briefly in case of a double-tap; user can tap again to stop
+
+
+def cmd_cancel(cfg):
+    hide_pill()
+    if stop_recorder_process():
+        play_sound("error", cfg)
+        notify("Dictation cancelled", "", timeout_ms=1200)
+
+
+def main():
+    cfg = load_config()
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "toggle"
+    if cmd == "toggle":
+        cmd_toggle(cfg)
+    elif cmd == "press":
+        cmd_press(cfg)
+    elif cmd == "release":
+        cmd_release(cfg)
+    elif cmd == "cancel":
+        cmd_cancel(cfg)
+    elif cmd == "status":
+        print("recording" if is_recording() else "idle")
+    else:
+        print(__doc__)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

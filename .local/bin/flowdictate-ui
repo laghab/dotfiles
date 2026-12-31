@@ -1,0 +1,1184 @@
+#!/usr/bin/env python3
+"""
+flowdictate-ui — Wispr-Flow-inspired local on-demand dashboard for FlowDictate.
+Zero dependencies (pure Python 3 stdlib). Binds strictly to 127.0.0.1.
+
+Usage:
+  flowdictate-ui              Start server and open browser
+  flowdictate-ui --no-open    Start server without opening browser
+  flowdictate-ui --port 17823 Choose a preferred port
+"""
+
+import argparse
+import datetime
+import json
+import os
+import signal
+import socket
+import threading
+import urllib.parse
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CONFIG_DIR = os.path.expanduser("~/.config/flowdictate")
+DATA_DIR = os.path.expanduser("~/.local/share/flowdictate")
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+KEY_PATH = os.path.join(CONFIG_DIR, "groq_api_key")
+HISTORY_PATH = os.path.join(DATA_DIR, "history.jsonl")
+
+SERVER_REF = None
+
+
+def load_config():
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {}
+
+
+def save_config(cfg):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, CONFIG_PATH)
+
+
+def read_history():
+    rows = []
+    if not os.path.exists(HISTORY_PATH):
+        return rows
+    with open(HISTORY_PATH, "r", encoding="utf-8") as f:
+        for idx, line in enumerate(f):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+                item["_line"] = idx
+                rows.append(item)
+            except Exception:
+                continue
+    return rows
+
+
+def write_history(rows):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = HISTORY_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for r in rows:
+            clean = {k: v for k, v in r.items() if k != "_line"}
+            f.write(json.dumps(clean, ensure_ascii=False) + "\n")
+    os.replace(tmp, HISTORY_PATH)
+
+
+def mask_key(k):
+    if len(k) <= 8:
+        return "****"
+    return f"{k[:4]}…{k[-4:]}"
+
+
+def key_status():
+    env_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if env_key:
+        return {"configured": True, "source": "env", "hint": mask_key(env_key)}
+    if os.path.exists(KEY_PATH):
+        try:
+            val = open(KEY_PATH, "r", encoding="utf-8").read().strip()
+            if val:
+                return {"configured": True, "source": "file", "hint": mask_key(val)}
+        except Exception:
+            pass
+    return {"configured": False, "source": "none", "hint": ""}
+
+
+def milestone_text(words):
+    if words < 100:
+        return "Just getting warmed up."
+    if words < 500:
+        return "You've written a quick note."
+    if words < 1500:
+        return "You've written a blog post."
+    if words < 4000:
+        return "You've written a comic book."
+    if words < 10000:
+        return "You've written a short story."
+    return "You've written a small book."
+
+
+def compute_stats(rows):
+    now_local = datetime.datetime.now()
+    today_date = now_local.date()
+    today_start = now_local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+    total_dictations = len(rows)
+    total_words = sum(len((r.get("text") or "").split()) for r in rows)
+    today_rows = [r for r in rows if (r.get("ts") or 0) >= today_start]
+    today_dictations = len(today_rows)
+    today_words = sum(len((r.get("text") or "").split()) for r in today_rows)
+    changed_count = sum(
+        1 for r in rows if (r.get("raw") or "").strip() != (r.get("text") or "").strip()
+    )
+    avg_words = round(total_words / total_dictations, 1) if total_dictations else 0.0
+
+    # Real WPM from entries that recorded duration_s
+    timed_words = 0
+    timed_secs = 0.0
+    for r in rows:
+        dur = r.get("duration_s")
+        if isinstance(dur, (int, float)) and dur >= 0.5:
+            timed_secs += float(dur)
+            timed_words += len((r.get("text") or "").split())
+    wpm = round((timed_words / timed_secs) * 60) if timed_secs >= 1.0 else None
+
+    # Day counts map
+    day_counts = {}
+    day_words = {}
+    for r in rows:
+        ts = r.get("ts")
+        if not ts:
+            continue
+        d = datetime.datetime.fromtimestamp(ts).date()
+        iso = d.isoformat()
+        day_counts[iso] = day_counts.get(iso, 0) + 1
+        day_words[iso] = day_words.get(iso, 0) + len((r.get("text") or "").split())
+
+    # Streak (consecutive days ending today, or yesterday if today is empty)
+    streak = 0
+    cursor = today_date if today_date.isoformat() in day_counts else today_date - datetime.timedelta(days=1)
+    while cursor.isoformat() in day_counts:
+        streak += 1
+        cursor -= datetime.timedelta(days=1)
+
+    # 10-week heatmap (70 days ending on Saturday of this week)
+    # Build columns of 7 days (Mon..Sun) going back 10 weeks
+    heatmap = []
+    days_since_sun = (today_date.weekday() + 1) % 7  # Sun=0..Sat=6
+    grid_start = today_date - datetime.timedelta(days=days_since_sun + 9 * 7)
+    for w in range(10):
+        col = []
+        for d_off in range(7):
+            d = grid_start + datetime.timedelta(days=w * 7 + d_off)
+            iso = d.isoformat()
+            col.append(
+                {
+                    "date": iso,
+                    "label": d.strftime("%b %d"),
+                    "month": d.strftime("%b") if d.day <= 7 else "",
+                    "count": day_counts.get(iso, 0),
+                    "words": day_words.get(iso, 0),
+                    "is_today": d == today_date,
+                    "future": d > today_date,
+                }
+            )
+        heatmap.append(col)
+
+    # Last 14 days for area chart
+    last_14 = []
+    for i in range(13, -1, -1):
+        d = today_date - datetime.timedelta(days=i)
+        iso = d.isoformat()
+        last_14.append(
+            {
+                "date": iso,
+                "label": d.strftime("%b %d"),
+                "short": d.strftime("%d"),
+                "count": day_counts.get(iso, 0),
+                "words": day_words.get(iso, 0),
+            }
+        )
+
+    # Profile breakdown
+    profiles = {}
+    for r in rows:
+        p = r.get("profile") or "default"
+        profiles[p] = profiles.get(p, 0) + 1
+
+    return {
+        "total_dictations": total_dictations,
+        "total_words": total_words,
+        "milestone": milestone_text(total_words),
+        "today_dictations": today_dictations,
+        "today_words": today_words,
+        "changed_count": changed_count,
+        "avg_words": avg_words,
+        "streak": streak,
+        "wpm": wpm,
+        "timed_dictations": sum(1 for r in rows if isinstance(r.get("duration_s"), (int, float))),
+        "daily_request_soft_cap": 100,
+        "heatmap": heatmap,
+        "last_14_days": last_14,
+        "profiles": profiles,
+    }
+
+
+HTML_PAGE = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlowDictate</title>
+<style>
+  :root {
+    --bg: #131417;
+    --sidebar: #16171b;
+    --card: #1b1d22;
+    --card-2: #22252c;
+    --border: rgba(255,255,255,0.08);
+    --border-strong: rgba(255,255,255,0.14);
+    --text: #f3f4f6;
+    --muted: #98a0b0;
+    --faint: #676f80;
+    --teal: #0e3d36;
+    --teal-bright: #9be8d8;
+    --teal-mid: #1f8a75;
+    --accent: #7fa8ff;
+    --accent-dim: rgba(127,168,255,0.14);
+    --red: #f87171;
+    --red-dim: rgba(248,113,113,0.14);
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --radius: 14px;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+
+  .app { display: grid; grid-template-columns: 224px 1fr; min-height: 100vh; }
+  @media (max-width: 780px) { .app { grid-template-columns: 1fr; } .sidebar { border-right: none; border-bottom: 1px solid var(--border); } }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 18px 12px 14px;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+  }
+  @media (max-width: 780px) { .sidebar { position: static; height: auto; } }
+
+  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px 20px; font-weight: 700; font-size: 17px; letter-spacing: -0.02em; }
+  .brand-bars { display: inline-flex; align-items: center; gap: 2px; height: 18px; }
+  .brand-bars span { display: block; width: 2.5px; border-radius: 2px; background: var(--text); }
+  .brand-bars span:nth-child(1) { height: 7px; }
+  .brand-bars span:nth-child(2) { height: 14px; }
+  .brand-bars span:nth-child(3) { height: 10px; }
+  .brand-bars span:nth-child(4) { height: 16px; }
+  .brand-bars span:nth-child(5) { height: 8px; }
+
+  .nav { display: flex; flex-direction: column; gap: 3px; }
+  .nav-btn {
+    width: 100%; border: none; background: transparent; color: var(--muted);
+    font-family: inherit; font-size: 13.5px; font-weight: 500;
+    padding: 9px 11px; border-radius: 9px; cursor: pointer;
+    display: flex; align-items: center; gap: 10px; text-align: left;
+    transition: background .12s, color .12s;
+  }
+  .nav-btn svg { opacity: 0.78; flex-shrink: 0; }
+  .nav-btn:hover { background: rgba(255,255,255,0.05); color: var(--text); }
+  .nav-btn.active { background: rgba(255,255,255,0.09); color: var(--text); }
+  .nav-btn.active svg { opacity: 1; }
+
+  .sidebar-spacer { flex: 1; }
+  .sidebar-footer { border-top: 1px solid var(--border); padding-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+
+  .key-badge {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+    border-radius: 9px; background: rgba(255,255,255,0.04); border: 1px solid var(--border);
+    font-size: 12px; color: var(--muted);
+  }
+  .key-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--teal-bright); flex-shrink: 0; }
+  .key-dot.miss { background: var(--red); }
+
+  /* Main */
+  main { padding: 30px 36px 72px; max-width: 1040px; width: 100%; }
+  @media (max-width: 780px) { main { padding: 20px 16px 48px; } }
+
+  .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
+  .page-title { margin: 0; font-size: 26px; font-weight: 650; letter-spacing: -0.025em; }
+  .page-sub { color: var(--muted); font-size: 13px; border-bottom: 2px solid var(--text); display: inline-block; padding-bottom: 6px; margin-bottom: 20px; }
+
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  /* Buttons */
+  button.btn, .btn {
+    font-family: inherit; font-size: 13px; font-weight: 550;
+    color: var(--text); background: var(--card-2); border: 1px solid var(--border-strong);
+    border-radius: 9px; padding: 7px 13px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px; transition: background .12s, border-color .12s;
+  }
+  button.btn:hover { background: #2b2f38; }
+  button.btn.primary { background: #f3f4f6; color: #111317; border-color: #f3f4f6; font-weight: 650; }
+  button.btn.primary:hover { background: #ffffff; }
+  button.btn.danger { color: var(--red); background: transparent; border-color: rgba(248,113,113,0.3); }
+  button.btn.danger:hover { background: var(--red-dim); }
+  button.btn.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 5px 8px; }
+  button.btn.ghost:hover { background: rgba(255,255,255,0.06); color: var(--text); }
+  button.btn.sm { font-size: 12px; padding: 4px 10px; border-radius: 7px; }
+  button.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  /* Insights Grid (Wispr-inspired) */
+  .insights-top {
+    display: grid;
+    grid-template-columns: 1.25fr 1fr 0.95fr;
+    gap: 14px;
+    margin-bottom: 18px;
+  }
+  @media (max-width: 960px) { .insights-top { grid-template-columns: 1fr; } }
+
+  .ins-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px 22px;
+  }
+  .ins-card.teal {
+    background: linear-gradient(160deg, #124940 0%, #0b2f2a 100%);
+    border-color: rgba(155,232,216,0.18);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .ins-label { font-size: 13.5px; color: rgba(243,244,246,0.92); font-weight: 500; margin-bottom: 6px; }
+  .ins-big { font-size: 32px; font-weight: 650; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .ins-sub { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+  .ins-stack { display: flex; flex-direction: column; gap: 14px; }
+
+  /* Heatmap */
+  .hm-months { display: grid; grid-template-columns: repeat(10, 1fr); gap: 5px; margin-top: 16px; margin-bottom: 5px; font-size: 11px; color: var(--faint); }
+  .hm-grid { display: grid; grid-template-columns: repeat(10, 1fr); gap: 5px; }
+  .hm-col { display: flex; flex-direction: column; gap: 5px; }
+  .hm-cell { aspect-ratio: 1 / 1; border-radius: 4px; background: rgba(255,255,255,0.08); transition: transform .1s; }
+  .hm-cell:hover { transform: scale(1.12); }
+  .hm-cell.future { opacity: 0.28; }
+  .hm-cell.l1 { background: #1d574c; }
+  .hm-cell.l2 { background: #2e8e7b; }
+  .hm-cell.l3 { background: #59bfa9; }
+  .hm-cell.l4 { background: #a8f0e1; }
+  .hm-cell.today { outline: 1.5px solid rgba(255,255,255,0.85); outline-offset: 1px; }
+
+  /* Gauge */
+  .gauge-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .gauge-wrap { position: relative; display: flex; flex-direction: column; align-items: center; margin-top: 14px; }
+  .gauge-center { position: absolute; bottom: 10px; text-align: center; }
+  .gauge-num { font-size: 32px; font-weight: 700; color: #f4fbf9; letter-spacing: -0.02em; line-height: 1.1; }
+  .gauge-unit { font-size: 12px; color: rgba(190,238,228,0.82); }
+
+  /* Insights bottom */
+  .section-h { font-size: 15px; font-weight: 600; margin: 22px 0 12px; color: var(--text); }
+  .insights-bottom { display: grid; grid-template-columns: 1.6fr 1fr; gap: 14px; }
+  @media (max-width: 900px) { .insights-bottom { grid-template-columns: 1fr; } }
+
+  .bar-track { height: 6px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; margin-top: 10px; }
+  .bar-fill { height: 100%; background: var(--teal-bright); border-radius: 999px; }
+
+  .profile-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .profile-row:last-child { border-bottom: none; }
+
+  /* Inputs & Forms */
+  input[type="text"], input[type="number"], select, textarea {
+    width: 100%; font-family: inherit; font-size: 13.5px; color: var(--text);
+    background: #121316; border: 1px solid var(--border-strong); border-radius: 9px;
+    padding: 9px 12px; outline: none; transition: border-color .12s;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--teal-bright); }
+  textarea { font-family: var(--mono); font-size: 12.5px; line-height: 1.5; resize: vertical; }
+
+  /* History list */
+  .toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+  .search { flex: 1; min-width: 220px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    padding: 5px 11px; border-radius: 999px; font-size: 12px; cursor: pointer;
+    background: var(--card); border: 1px solid var(--border); color: var(--muted);
+  }
+  .chip.active { background: rgba(155,232,216,0.14); color: var(--teal-bright); border-color: rgba(155,232,216,0.35); }
+
+  .list { display: flex; flex-direction: column; gap: 10px; }
+  .entry { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 15px 18px; }
+  .entry:hover { border-color: var(--border-strong); }
+  .entry-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+  .meta { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--faint); flex-wrap: wrap; }
+  .badge { font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 5px; background: rgba(255,255,255,0.05); border: 1px solid var(--border); color: var(--muted); }
+  .badge.teal { color: var(--teal-bright); border-color: rgba(155,232,216,0.28); background: rgba(155,232,216,0.1); }
+  .entry-text { font-size: 14.5px; color: var(--text); white-space: pre-wrap; word-break: break-word; }
+  .raw-box { margin-top: 10px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
+  .raw-lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); margin-bottom: 4px; font-weight: 600; }
+
+  /* Dictionary tags */
+  .tag-cloud { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px;
+    border-radius: 999px; background: var(--card-2); border: 1px solid var(--border-strong);
+    font-size: 13px; color: var(--text);
+  }
+  .tag button { border: none; background: transparent; color: var(--muted); cursor: pointer; padding: 0; font-size: 12px; }
+  .tag button:hover { color: var(--red); }
+
+  /* Forms */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 640px) { .grid-2 { grid-template-columns: 1fr; } }
+  .field { margin-bottom: 14px; }
+  .field:last-child { margin-bottom: 0; }
+  .field label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; font-weight: 500; }
+  .hint { font-size: 11.5px; color: var(--faint); margin-top: 4px; }
+  .hint code { font-family: var(--mono); background: rgba(255,255,255,0.07); padding: 1px 5px; border-radius: 4px; }
+
+  .toggles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 640px) { .toggles { grid-template-columns: 1fr; } }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 13px; background: #121316; border: 1px solid var(--border); border-radius: 9px; cursor: pointer; }
+  .toggle-row small { display: block; font-size: 11.5px; color: var(--faint); }
+  input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--teal-bright); cursor: pointer; }
+
+  .tip { padding: 11px 14px; border-radius: 10px; background: rgba(155,232,216,0.09); border: 1px solid rgba(155,232,216,0.22); color: #d6f7ef; font-size: 12.5px; margin-bottom: 14px; }
+  .tip code { font-family: var(--mono); background: rgba(0,0,0,0.3); padding: 1px 5px; border-radius: 4px; }
+
+  .empty { text-align: center; padding: 48px 16px; color: var(--muted); background: var(--card); border: 1px dashed var(--border); border-radius: var(--radius); }
+  #toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%) translateY(16px); opacity: 0; pointer-events: none; background: #262a33; color: var(--text); border: 1px solid var(--border-strong); padding: 9px 16px; border-radius: 999px; font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,0.45); transition: opacity .16s, transform .16s; z-index: 60; }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-bars" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+      <span>FlowDictate</span>
+    </div>
+
+    <nav class="nav" role="tablist">
+      <button class="nav-btn active" data-tab="insights">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="10" width="4" height="11" rx="1"/><rect x="10" y="5" width="4" height="16" rx="1"/><rect x="17" y="13" width="4" height="8" rx="1"/></svg>
+        Insights
+      </button>
+      <button class="nav-btn" data-tab="home">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        History
+      </button>
+      <button class="nav-btn" data-tab="dictionary">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        Dictionary
+      </button>
+      <button class="nav-btn" data-tab="rules">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        App Rules
+      </button>
+      <button class="nav-btn" data-tab="settings">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        Settings
+      </button>
+    </nav>
+
+    <div class="sidebar-spacer"></div>
+    <div class="sidebar-footer">
+      <div class="key-badge" id="key-badge"><span class="key-dot"></span><span>Checking Groq key…</span></div>
+      <button class="nav-btn" id="refresh-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M8 16H3v5"/></svg>
+        Refresh
+      </button>
+      <button class="nav-btn" id="shutdown-btn" style="color:var(--red)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        Quit UI
+      </button>
+    </div>
+  </aside>
+
+  <main>
+    <!-- INSIGHTS -->
+    <section id="panel-insights" class="panel active">
+      <div class="page-head">
+        <h1 class="page-title">Insights</h1>
+      </div>
+      <div class="page-sub">Your Flow</div>
+
+      <div class="insights-top" id="insights-top"></div>
+
+      <div class="section-h">Across your dictations</div>
+      <div class="insights-bottom">
+        <div class="ins-card">
+          <div class="ins-label" style="display:flex;justify-content:space-between;">
+            <span>Words over the last 14 days</span>
+            <span id="area-total" style="color:var(--muted);font-size:12px;"></span>
+          </div>
+          <div id="area-chart" style="margin-top:10px;"></div>
+        </div>
+        <div class="ins-card">
+          <div class="ins-label">By app profile</div>
+          <div id="profiles-box" style="margin-top:8px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- HISTORY -->
+    <section id="panel-home" class="panel">
+      <div class="page-head">
+        <h1 class="page-title">History</h1>
+        <button id="clear-history-btn" class="btn danger sm">Clear all</button>
+      </div>
+      <div class="toolbar">
+        <input type="text" id="search" class="search" placeholder="Search cleaned or raw transcripts…">
+        <div class="chips" id="filter-chips">
+          <button class="chip active" data-filter="all">All</button>
+          <button class="chip" data-filter="today">Today</button>
+          <button class="chip" data-filter="edited">Refined</button>
+          <button class="chip" data-filter="raw">Unchanged</button>
+        </div>
+      </div>
+      <div id="history-list" class="list"></div>
+    </section>
+
+    <!-- DICTIONARY -->
+    <section id="panel-dictionary" class="panel">
+      <div class="page-head">
+        <h1 class="page-title">Dictionary</h1>
+        <button id="save-dict-btn" class="btn primary">Save Dictionary</button>
+      </div>
+      <div class="tip">
+        Words here are sent as Whisper's <code>whisper_prompt</code> vocabulary hint so it stops mishearing names, tools, and jargon (like <code>Wispr Flow</code>, <code>polish</code>, <code>overlay</code>).
+      </div>
+      <div class="ins-card">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <input type="text" id="dict-input" placeholder="Add a word or phrase and press Enter…" style="flex:1;min-width:220px;">
+          <button id="dict-add-btn" class="btn">Add</button>
+        </div>
+        <div class="tag-cloud" id="dict-tags"></div>
+      </div>
+    </section>
+
+    <!-- APP RULES -->
+    <section id="panel-rules" class="panel">
+      <div class="page-head">
+        <h1 class="page-title">App Rules</h1>
+        <div style="display:flex;gap:8px;">
+          <button id="add-rule-btn" class="btn">+ Add Rule</button>
+          <button id="save-rules-btn" class="btn primary">Save Rules</button>
+        </div>
+      </div>
+      <div class="tip">
+        Matched top-to-bottom against your focused window's <code>app_id</code> and title. Run <code>umbriel focused-window</code> to check an app's exact name.
+      </div>
+      <div id="rules-list"></div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="panel-settings" class="panel">
+      <div class="page-head">
+        <h1 class="page-title">Settings</h1>
+        <button id="save-settings-btn" class="btn primary">Save Settings</button>
+      </div>
+      <div class="ins-card" style="margin-bottom:14px;">
+        <div class="ins-label" style="margin-bottom:12px;">Models &amp; Timing</div>
+        <div class="grid-2">
+          <div class="field">
+            <label>Whisper Model (STT)</label>
+            <input type="text" id="s-whisper-model" placeholder="whisper-large-v3">
+          </div>
+          <div class="field">
+            <label>Cleanup LLM Model</label>
+            <input type="text" id="s-llm-model" placeholder="openai/gpt-oss-120b">
+          </div>
+          <div class="field">
+            <label>Language Code</label>
+            <input type="text" id="s-language" placeholder="en">
+          </div>
+          <div class="field">
+            <label>Hold / Double-tap Timing (seconds)</label>
+            <div class="grid-2" style="gap:8px">
+              <input type="number" id="s-hold" step="0.05" min="0.05" max="2">
+              <input type="number" id="s-double" step="0.05" min="0.1" max="1.5">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ins-card" style="margin-bottom:14px;">
+        <div class="ins-label" style="margin-bottom:12px;">Behavior</div>
+        <div class="toggles">
+          <label class="toggle-row"><div><span>LLM Cleanup</span><small>Fix grammar, fillers &amp; homophones</small></div><input type="checkbox" id="s-cleanup"></label>
+          <label class="toggle-row"><div><span>Auto-paste (wtype)</span><small>Always copies to clipboard too</small></div><input type="checkbox" id="s-paste"></label>
+          <label class="toggle-row"><div><span>Chime Sounds</span><small>Soft start / stop / error pops</small></div><input type="checkbox" id="s-sound"></label>
+          <label class="toggle-row"><div><span>Preview Notification</span><small>Show toast even on successful paste</small></div><input type="checkbox" id="s-preview"></label>
+        </div>
+      </div>
+
+      <div class="ins-card">
+        <div class="ins-label" style="margin-bottom:10px;">Default Cleanup System Prompt</div>
+        <textarea id="s-system-prompt" style="min-height:175px"></textarea>
+        <div class="hint">Used whenever no app rule overrides it. Changes apply on your next Ctrl+Space.</div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const state = {
+  history: [],
+  stats: {},
+  config: {},
+  dictWords: [],
+  filter: 'all',
+  query: '',
+  openRaw: new Set(),
+};
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[c]);
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function fmtRel(ts) {
+  const sec = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+  if (sec < 60) return `${sec}s ago`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+  return `${Math.floor(sec / 86400)}d ago`;
+}
+
+function isToday(ts) {
+  const d = new Date(ts * 1000), n = new Date();
+  return d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+}
+
+function wordCount(s) {
+  const t = (s || '').trim();
+  return t ? t.split(/\s+/).length : 0;
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function parseDict(promptStr) {
+  let s = (promptStr || '').trim();
+  s = s.replace(/^dictation about\s+/i, '').replace(/\.$/, '');
+  return s.split(',').map(x => x.trim()).filter(Boolean);
+}
+
+function serializeDict(words) {
+  if (!words.length) return '';
+  return `Dictation about ${words.join(', ')}.`;
+}
+
+async function loadAll() {
+  try {
+    const [h, c] = await Promise.all([api('/api/history'), api('/api/config')]);
+    state.history = h.items || [];
+    state.stats = h.stats || {};
+    state.config = c.config || {};
+    state.dictWords = parseDict(state.config.whisper_prompt || '');
+    renderKey(c.key_status || {});
+    renderInsights();
+    renderHistory();
+    renderDict();
+    renderRules();
+    renderSettings();
+  } catch (e) {
+    toast(`Load failed: ${e.message}`);
+  }
+}
+
+function renderKey(ks) {
+  const el = document.getElementById('key-badge');
+  if (ks.configured) {
+    el.innerHTML = `<span class="key-dot"></span><span>Groq · ${esc(ks.hint)}</span>`;
+  } else {
+    el.innerHTML = `<span class="key-dot miss"></span><span>Groq key missing</span>`;
+  }
+}
+
+function gaugeSvg(wpm) {
+  const val = wpm ? Math.min(220, Math.max(0, wpm)) : 0;
+  const pct = val / 220;
+  const totalLen = 220; // approx semicircle arc length for r=70
+  const dash = Math.round(totalLen * pct);
+  return `
+    <svg width="190" height="110" viewBox="0 0 190 110">
+      <path d="M 25 96 A 70 70 0 0 1 165 96" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="11" stroke-linecap="round"/>
+      <path d="M 25 96 A 70 70 0 0 1 165 96" fill="none" stroke="#9be8d8" stroke-width="11" stroke-linecap="round" stroke-dasharray="${dash} 300"/>
+    </svg>`;
+}
+
+function renderInsights() {
+  const s = state.stats || {};
+  const hm = s.heatmap || [];
+  const cap = s.daily_request_soft_cap || 100;
+  const reqPct = Math.min(100, Math.round(((s.today_dictations || 0) / cap) * 100));
+  const nextWeek = Math.max(0, 7 - (s.streak || 0));
+
+  const monthsHtml = hm.map(col => {
+    const m = (col.find(c => c.month) || {}).month || '';
+    return `<div>${esc(m)}</div>`;
+  }).join('');
+
+  const gridHtml = hm.map(col => `
+    <div class="hm-col">
+      ${col.map(cell => {
+        let lvl = '';
+        if (cell.count >= 25) lvl = 'l4';
+        else if (cell.count >= 12) lvl = 'l3';
+        else if (cell.count >= 4) lvl = 'l2';
+        else if (cell.count >= 1) lvl = 'l1';
+        const cls = ['hm-cell', lvl, cell.is_today ? 'today' : '', cell.future ? 'future' : ''].filter(Boolean).join(' ');
+        return `<div class="${cls}" title="${esc(cell.label)}: ${cell.words} words (${cell.count} dictations)"></div>`;
+      }).join('')}
+    </div>`).join('');
+
+  const wpmDisplay = s.wpm != null ? s.wpm : '—';
+  const wpmSub = s.wpm != null ? 'Words per minute' : 'Dictate once to measure';
+
+  document.getElementById('insights-top').innerHTML = `
+    <div class="ins-card">
+      <div class="ins-label">Streak</div>
+      <div class="ins-big">${s.streak || 0} ${(s.streak || 0) === 1 ? 'day' : 'days'}</div>
+      <div class="ins-sub">${nextWeek > 0 ? `${nextWeek} more to a full week` : 'Full week streak!'}</div>
+      <div class="hm-months">${monthsHtml}</div>
+      <div class="hm-grid">${gridHtml}</div>
+    </div>
+
+    <div class="ins-stack">
+      <div class="ins-card">
+        <div class="ins-label">Words dictated</div>
+        <div class="ins-big">${(s.total_words || 0).toLocaleString()}</div>
+        <div class="ins-sub">${esc(s.milestone || '')}</div>
+      </div>
+      <div class="ins-card">
+        <div class="ins-label">Today's Groq headroom</div>
+        <div class="ins-big">${s.today_dictations || 0} <span style="font-size:15px;color:var(--muted);font-weight:400">/ ~${cap} req</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${reqPct}%"></div></div>
+        <div class="ins-sub">${(s.today_words || 0).toLocaleString()} words today · avg ${s.avg_words || 0} w/clip</div>
+      </div>
+    </div>
+
+    <div class="ins-card teal">
+      <div class="gauge-head">
+        <div>
+          <div class="ins-label">Dictation speed</div>
+          <div class="ins-sub" style="color:rgba(190,238,228,0.75)">${s.timed_dictations ? `From ${s.timed_dictations} timed clips` : 'Live tracking enabled'}</div>
+        </div>
+        <span style="font-size:12px;color:var(--teal-bright);font-weight:600">Groq LPU</span>
+      </div>
+      <div class="gauge-wrap">
+        ${gaugeSvg(s.wpm)}
+        <div class="gauge-center">
+          <div class="gauge-num">${wpmDisplay}</div>
+          <div class="gauge-unit">${esc(wpmSub)}</div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // 14-day SVG area chart
+  const d14 = s.last_14_days || [];
+  const total14 = d14.reduce((a, b) => a + b.words, 0);
+  document.getElementById('area-total').textContent = `${total14.toLocaleString()} words`;
+  const maxW = Math.max(10, ...d14.map(d => d.words));
+  const W = 520, H = 140, padX = 16, padY = 14;
+  const pts = d14.map((d, i) => {
+    const x = padX + (i / Math.max(1, d14.length - 1)) * (W - padX * 2);
+    const y = H - padY - (d.words / maxW) * (H - padY * 2);
+    return [x, y, d];
+  });
+  const linePath = pts.map((p, i) => `${i ? 'L' : 'M'} ${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(' ');
+  const areaPath = `${linePath} L ${pts[pts.length - 1][0].toFixed(1)} ${H - padY} L ${pts[0][0].toFixed(1)} ${H - padY} Z`;
+  document.getElementById('area-chart').innerHTML = `
+    <svg viewBox="0 0 ${W} ${H + 18}" width="100%" style="display:block;overflow:visible">
+      <defs>
+        <linearGradient id="ag" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#9be8d8" stop-opacity="0.32"/>
+          <stop offset="100%" stop-color="#9be8d8" stop-opacity="0.02"/>
+        </linearGradient>
+      </defs>
+      <path d="${areaPath}" fill="url(#ag)"/>
+      <path d="${linePath}" fill="none" stroke="#9be8d8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      ${pts.map(p => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${p[2].words ? 3 : 0}" fill="#9be8d8"><title>${esc(p[2].label)}: ${p[2].words} words</title></circle>`).join('')}
+      ${pts.filter((_, i) => i === 0 || i === 4 || i === 9 || i === pts.length - 1).map(p => `<text x="${p[0].toFixed(1)}" y="${H + 12}" text-anchor="middle" fill="#676f80" font-size="11">${esc(p[2].label)}</text>`).join('')}
+    </svg>`;
+
+  // Profiles breakdown
+  const profs = Object.entries(s.profiles || {}).sort((a, b) => b[1] - a[1]);
+  document.getElementById('profiles-box').innerHTML = profs.length
+    ? profs.map(([name, cnt]) => `<div class="profile-row"><span>${esc(name)}</span><span class="badge">${cnt}</span></div>`).join('')
+    : `<div class="ins-sub">No data yet.</div>`;
+}
+
+function renderHistory() {
+  const q = state.query.trim().toLowerCase();
+  const items = state.history.filter(item => {
+    const raw = (item.raw || '').trim(), txt = (item.text || '').trim();
+    const edited = raw !== txt;
+    if (state.filter === 'today' && !isToday(item.ts || 0)) return false;
+    if (state.filter === 'edited' && !edited) return false;
+    if (state.filter === 'raw' && edited) return false;
+    if (q && !txt.toLowerCase().includes(q) && !raw.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const list = document.getElementById('history-list');
+  if (!items.length) {
+    list.innerHTML = `<div class="empty">${state.history.length ? 'No matching dictations.' : 'No dictations yet. Press Ctrl+Space to start.'}</div>`;
+    return;
+  }
+  list.innerHTML = items.map(item => {
+    const line = item._line;
+    const raw = (item.raw || '').trim(), txt = (item.text || '').trim();
+    const edited = raw !== txt;
+    const showRaw = state.openRaw.has(line);
+    return `
+      <div class="entry">
+        <div class="entry-head">
+          <div class="meta">
+            <span>${esc(fmtRel(item.ts || 0))}</span>
+            <span>·</span>
+            <span>${wordCount(txt)} words</span>
+            ${item.duration_s ? `<span class="badge">${item.duration_s}s</span>` : ''}
+            ${item.profile && item.profile !== 'default' ? `<span class="badge teal">${esc(item.profile)}</span>` : ''}
+            ${edited ? '<span class="badge teal">refined</span>' : '<span class="badge">unchanged</span>'}
+          </div>
+          <div style="display:flex;gap:4px">
+            ${edited ? `<button class="btn ghost sm" data-action="toggle-raw" data-line="${line}">${showRaw ? 'Hide raw' : 'Show raw'}</button>` : ''}
+            <button class="btn sm" data-action="copy" data-line="${line}">Copy</button>
+            <button class="btn ghost sm" data-action="delete" data-line="${line}">✕</button>
+          </div>
+        </div>
+        <div class="entry-text">${esc(txt)}</div>
+        ${showRaw ? `<div class="raw-box"><div class="raw-lbl">Raw Whisper Output</div>${esc(raw)}</div>` : ''}
+      </div>`;
+  }).join('');
+}
+
+function renderDict() {
+  const el = document.getElementById('dict-tags');
+  if (!state.dictWords.length) {
+    el.innerHTML = `<span class="ins-sub">No words added yet.</span>`;
+    return;
+  }
+  el.innerHTML = state.dictWords.map((w, i) => `
+    <span class="tag">${esc(w)}<button data-didx="${i}" title="Remove">✕</button></span>`).join('');
+}
+
+function renderRules() {
+  const rules = Array.isArray(state.config.app_rules) ? state.config.app_rules : [];
+  const el = document.getElementById('rules-list');
+  if (!rules.length) {
+    el.innerHTML = `<div class="empty">No app rules yet.</div>`;
+    return;
+  }
+  el.innerHTML = rules.map((r, i) => {
+    const isRaw = r.mode === 'raw';
+    const matchStr = Array.isArray(r.match) ? r.match.join(', ') : (r.match || '');
+    return `
+      <div class="ins-card" style="margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;font-weight:600;">
+            <span class="badge">#${i + 1}</span><span>${esc(r.name || 'custom')}</span>
+            <span class="badge ${isRaw ? '' : 'teal'}">${isRaw ? 'raw' : 'cleanup'}</span>
+          </div>
+          <div style="display:flex;gap:4px">
+            <button class="btn ghost sm" data-raction="up" data-idx="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
+            <button class="btn ghost sm" data-raction="down" data-idx="${i}" ${i === rules.length - 1 ? 'disabled' : ''}>↓</button>
+            <button class="btn danger sm" data-raction="delete" data-idx="${i}">Delete</button>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field"><label>Rule Name</label><input type="text" data-rfield="name" data-idx="${i}" value="${esc(r.name || '')}"></div>
+          <div class="field"><label>Mode</label><select data-rfield="mode" data-idx="${i}"><option value="cleanup" ${!isRaw ? 'selected' : ''}>Cleanup (LLM)</option><option value="raw" ${isRaw ? 'selected' : ''}>Raw (Skip LLM)</option></select></div>
+        </div>
+        <div class="field"><label>Match Patterns (comma-separated)</label><input type="text" data-rfield="match" data-idx="${i}" value="${esc(matchStr)}"></div>
+        ${!isRaw ? `<div class="field"><label>Custom System Prompt (optional)</label><textarea data-rfield="system_prompt" data-idx="${i}" style="min-height:110px">${esc(r.system_prompt || '')}</textarea></div>` : ''}
+      </div>`;
+  }).join('');
+}
+
+function renderSettings() {
+  const c = state.config || {};
+  document.getElementById('s-whisper-model').value = c.whisper_model || '';
+  document.getElementById('s-llm-model').value = c.llm_model || '';
+  document.getElementById('s-language').value = c.language || '';
+  document.getElementById('s-hold').value = c.hold_threshold_s ?? 0.25;
+  document.getElementById('s-double').value = c.double_tap_window_s ?? 0.4;
+  document.getElementById('s-cleanup').checked = c.enable_cleanup !== false;
+  document.getElementById('s-paste').checked = c.auto_paste !== false;
+  document.getElementById('s-sound').checked = c.sound_enabled !== false;
+  document.getElementById('s-preview').checked = !!c.show_preview_notification;
+  document.getElementById('s-system-prompt').value = c.system_prompt || '';
+}
+
+// Navigation
+document.querySelectorAll('.nav-btn[data-tab]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.nav-btn[data-tab]').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById(`panel-${btn.dataset.tab}`).classList.add('active');
+  });
+});
+
+// History events
+document.getElementById('search').addEventListener('input', e => { state.query = e.target.value; renderHistory(); });
+document.getElementById('filter-chips').addEventListener('click', e => {
+  const btn = e.target.closest('.chip');
+  if (!btn) return;
+  document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+  btn.classList.add('active');
+  state.filter = btn.dataset.filter;
+  renderHistory();
+});
+document.getElementById('history-list').addEventListener('click', async e => {
+  const btn = e.target.closest('button[data-action]');
+  if (!btn) return;
+  const line = Number(btn.dataset.line);
+  const item = state.history.find(x => x._line === line);
+  if (!item) return;
+  if (btn.dataset.action === 'copy') {
+    await navigator.clipboard.writeText(item.text || '').catch(() => {});
+    toast('Copied to clipboard');
+  } else if (btn.dataset.action === 'toggle-raw') {
+    if (state.openRaw.has(line)) state.openRaw.delete(line);
+    else state.openRaw.add(line);
+    renderHistory();
+  } else if (btn.dataset.action === 'delete') {
+    await api(`/api/history/${line}`, { method: 'DELETE' });
+    toast('Entry deleted');
+    loadAll();
+  }
+});
+document.getElementById('clear-history-btn').addEventListener('click', async () => {
+  if (!state.history.length || !confirm('Clear ALL FlowDictate history?')) return;
+  await api('/api/history/clear', { method: 'POST' });
+  toast('History cleared');
+  loadAll();
+});
+
+// Dictionary events
+function addDictWord() {
+  const inp = document.getElementById('dict-input');
+  const val = inp.value.trim();
+  if (!val) return;
+  if (!state.dictWords.some(w => w.toLowerCase() === val.toLowerCase())) {
+    state.dictWords.push(val);
+    renderDict();
+  }
+  inp.value = '';
+}
+document.getElementById('dict-add-btn').addEventListener('click', addDictWord);
+document.getElementById('dict-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addDictWord(); } });
+document.getElementById('dict-tags').addEventListener('click', e => {
+  const b = e.target.closest('button[data-didx]');
+  if (!b) return;
+  state.dictWords.splice(Number(b.dataset.didx), 1);
+  renderDict();
+});
+document.getElementById('save-dict-btn').addEventListener('click', async () => {
+  state.config.whisper_prompt = serializeDict(state.dictWords);
+  await api('/api/config', { method: 'POST', body: JSON.stringify(state.config) });
+  toast('Dictionary saved');
+});
+
+// Rules events
+document.getElementById('rules-list').addEventListener('input', e => {
+  const el = e.target, idx = Number(el.dataset.idx), f = el.dataset.rfield;
+  if (Number.isNaN(idx) || !f || !state.config.app_rules[idx]) return;
+  const r = state.config.app_rules[idx];
+  if (f === 'match') r.match = el.value.split(',').map(s => s.trim()).filter(Boolean);
+  else if (f === 'mode') {
+    if (el.value === 'raw') { r.mode = 'raw'; delete r.enable_cleanup; }
+    else { delete r.mode; r.enable_cleanup = true; }
+    renderRules();
+  } else if (f === 'system_prompt') {
+    if (el.value.trim()) r.system_prompt = el.value; else delete r.system_prompt;
+  } else r[f] = el.value;
+});
+document.getElementById('rules-list').addEventListener('click', e => {
+  const b = e.target.closest('button[data-raction]');
+  if (!b) return;
+  const idx = Number(b.dataset.idx), act = b.dataset.raction, rules = state.config.app_rules;
+  if (act === 'delete') rules.splice(idx, 1);
+  else if (act === 'up' && idx > 0) [rules[idx - 1], rules[idx]] = [rules[idx], rules[idx - 1]];
+  else if (act === 'down' && idx < rules.length - 1) [rules[idx + 1], rules[idx]] = [rules[idx], rules[idx + 1]];
+  renderRules();
+});
+document.getElementById('add-rule-btn').addEventListener('click', () => {
+  if (!Array.isArray(state.config.app_rules)) state.config.app_rules = [];
+  state.config.app_rules.push({ name: 'custom', match: [], enable_cleanup: true, system_prompt: '' });
+  renderRules();
+});
+document.getElementById('save-rules-btn').addEventListener('click', async () => {
+  await api('/api/config', { method: 'POST', body: JSON.stringify(state.config) });
+  toast('App rules saved');
+});
+
+// Settings save
+document.getElementById('save-settings-btn').addEventListener('click', async () => {
+  const updated = {
+    ...state.config,
+    whisper_model: document.getElementById('s-whisper-model').value.trim(),
+    llm_model: document.getElementById('s-llm-model').value.trim(),
+    language: document.getElementById('s-language').value.trim(),
+    hold_threshold_s: parseFloat(document.getElementById('s-hold').value) || 0.25,
+    double_tap_window_s: parseFloat(document.getElementById('s-double').value) || 0.4,
+    enable_cleanup: document.getElementById('s-cleanup').checked,
+    auto_paste: document.getElementById('s-paste').checked,
+    sound_enabled: document.getElementById('s-sound').checked,
+    show_preview_notification: document.getElementById('s-preview').checked,
+    system_prompt: document.getElementById('s-system-prompt').value.trim(),
+  };
+  await api('/api/config', { method: 'POST', body: JSON.stringify(updated) });
+  state.config = updated;
+  toast('Settings saved');
+});
+
+// Footer buttons
+document.getElementById('refresh-btn').addEventListener('click', () => loadAll().then(() => toast('Refreshed')));
+document.getElementById('shutdown-btn').addEventListener('click', async () => {
+  await api('/api/shutdown', { method: 'POST' }).catch(() => {});
+  document.body.innerHTML = `<div style="max-width:460px;margin:140px auto;text-align:center;color:#98a0b0;font-family:sans-serif;padding:0 20px;"><h2 style="color:#f3f4f6;margin-bottom:8px">FlowDictate UI stopped</h2><p>Dictation with <strong>Ctrl+Space</strong> keeps working normally.</p></div>`;
+});
+
+loadAll();
+</script>
+</body>
+</html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        return
+
+    def send_json(self, code, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json_body(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0 or length > 2 * 1024 * 1024:
+            return None
+        return json.loads(self.rfile.read(length).decode("utf-8"))
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            body = HTML_PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/history":
+            rows = read_history()
+            self.send_json(200, {"items": list(reversed(rows)), "stats": compute_stats(rows)})
+            return
+        if path == "/api/config":
+            self.send_json(200, {"config": load_config(), "key_status": key_status()})
+            return
+        self.send_json(404, {"error": "Not found"})
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/config":
+            try:
+                data = self.read_json_body()
+                if not isinstance(data, dict):
+                    self.send_json(400, {"error": "Expected JSON object"})
+                    return
+                save_config(data)
+                self.send_json(200, {"ok": True})
+            except Exception as e:
+                self.send_json(400, {"error": str(e)})
+            return
+        if path == "/api/history/clear":
+            write_history([])
+            self.send_json(200, {"ok": True})
+            return
+        if path == "/api/shutdown":
+            self.send_json(200, {"ok": True})
+            if SERVER_REF is not None:
+                threading.Thread(target=SERVER_REF.shutdown, daemon=True).start()
+            return
+        self.send_json(404, {"error": "Not found"})
+
+    def do_DELETE(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/history/"):
+            try:
+                line_idx = int(path.rsplit("/", 1)[1])
+            except ValueError:
+                self.send_json(400, {"error": "Invalid entry id"})
+                return
+            rows = read_history()
+            new_rows = [r for r in rows if r.get("_line") != line_idx]
+            if len(new_rows) == len(rows):
+                self.send_json(404, {"error": "Entry not found"})
+                return
+            write_history(new_rows)
+            self.send_json(200, {"ok": True})
+            return
+        self.send_json(404, {"error": "Not found"})
+
+
+def pick_port(preferred):
+    for port in (preferred, 0):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return s.getsockname()[1]
+            except OSError:
+                continue
+    raise RuntimeError("No free localhost port available")
+
+
+def main():
+    global SERVER_REF
+    parser = argparse.ArgumentParser(description="On-demand local web UI for FlowDictate")
+    parser.add_argument("--no-open", action="store_true")
+    parser.add_argument("--port", type=int, default=17823)
+    args = parser.parse_args()
+
+    port = pick_port(args.port)
+    url = f"http://127.0.0.1:{port}"
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    SERVER_REF = server
+
+    signal.signal(signal.SIGINT, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+
+    print(f"FlowDictate UI running at {url}", flush=True)
+    if not args.no_open:
+        threading.Timer(0.2, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

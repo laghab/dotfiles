@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""
+flowdictate-copycard — Wispr-Flow-style floating fallback Copy card (GTK4 + gtk4-layer-shell).
+Shows when auto-paste can't be confirmed, with 1-click Copy and circular close button.
+"""
+
+import os
+import signal
+import subprocess
+import sys
+
+LAYER_SHELL_SO = "/usr/lib/libgtk4-layer-shell.so"
+if (
+    os.path.exists(LAYER_SHELL_SO)
+    and LAYER_SHELL_SO not in os.environ.get("LD_PRELOAD", "")
+):
+    env = os.environ.copy()
+    prev = env.get("LD_PRELOAD", "").strip()
+    env["LD_PRELOAD"] = f"{LAYER_SHELL_SO}:{prev}" if prev else LAYER_SHELL_SO
+    os.execve(sys.executable, [sys.executable] + sys.argv, env)
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
+
+TICK_MS = 20
+POP_IN_S = 0.22
+POP_OUT_S = 0.16
+BASE_MARGIN = 26
+
+
+def ease_out_back(t):
+    t = max(0.0, min(1.0, t))
+    c1 = 1.45
+    c3 = c1 + 1.0
+    return 1.0 + c3 * ((t - 1.0) ** 3) + c1 * ((t - 1.0) ** 2)
+
+
+def ease_in_cubic(t):
+    t = max(0.0, min(1.0, t))
+    return t * t * t
+
+CSS = b"""
+window {
+  background: transparent;
+}
+.card {
+  background: rgba(10, 11, 14, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 22px;
+  padding: 16px 18px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+}
+.title {
+  color: #f4f6fa;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.body {
+  color: #a9b1c2;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.icon-bars {
+  color: #f4f6fa;
+  font-size: 14px;
+  font-weight: 700;
+}
+button.close-btn {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #d6dbe6;
+  font-size: 13px;
+}
+button.close-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+button.copy-btn {
+  background: rgba(255, 255, 255, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 16px;
+}
+button.copy-btn:hover {
+  background: rgba(255, 255, 255, 0.34);
+}
+button.copy-btn.done {
+  background: rgba(45, 168, 120, 0.85);
+  border-color: rgba(110, 231, 183, 0.45);
+}
+"""
+
+
+class CopyCardWindow(Gtk.ApplicationWindow):
+    def __init__(self, app, title_text, body_text):
+        super().__init__(application=app)
+        self.body_text = body_text
+        self.set_decorated(False)
+        self.set_resizable(False)
+        self.set_can_focus(False)
+        self.set_focusable(False)
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+        Gtk4LayerShell.init_for_window(self)
+        Gtk4LayerShell.set_namespace(self, "flowdictate-copycard")
+        Gtk4LayerShell.set_layer(self, Gtk4LayerShell.Layer.OVERLAY)
+        Gtk4LayerShell.set_anchor(self, Gtk4LayerShell.Edge.BOTTOM, True)
+        Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.BOTTOM, BASE_MARGIN - 16)
+        Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.NONE)
+        Gtk4LayerShell.set_exclusive_zone(self, -1)
+
+        self.set_opacity(0.0)
+        self.anim = 0.0
+        self.hiding = False
+        self.anim_timer = None
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.add_css_class("card")
+        card.set_size_request(430, -1)
+
+        # Header row
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        icon = Gtk.Label(label="ılılı")
+        icon.add_css_class("icon-bars")
+        header.append(icon)
+
+        title = Gtk.Label(label=title_text)
+        title.add_css_class("title")
+        title.set_hexpand(True)
+        title.set_xalign(0.5)
+        title.set_wrap(True)
+        header.append(title)
+
+        close_btn = Gtk.Button(label="✕")
+        close_btn.add_css_class("close-btn")
+        close_btn.connect("clicked", lambda *_: self.start_hide())
+        header.append(close_btn)
+        card.append(header)
+
+        # Transcript preview
+        preview = body_text if len(body_text) <= 280 else body_text[:277] + "…"
+        body = Gtk.Label(label=preview)
+        body.add_css_class("body")
+        body.set_xalign(0.0)
+        body.set_wrap(True)
+        body.set_max_width_chars(52)
+        card.append(body)
+
+        # Footer row with right-aligned Copy button
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        footer.append(spacer)
+
+        self.copy_btn = Gtk.Button(label="Copy")
+        self.copy_btn.add_css_class("copy-btn")
+        self.copy_btn.connect("clicked", self.on_copy)
+        footer.append(self.copy_btn)
+        card.append(footer)
+
+        self.set_child(card)
+        self.start_show()
+        # Auto-dismiss after 14 seconds
+        GLib.timeout_add_seconds(14, self._auto_close)
+
+    def _apply_anim(self):
+        if self.hiding:
+            e = 1.0 - ease_in_cubic(1.0 - self.anim)
+            alpha = max(0.0, min(1.0, e))
+            margin = int(round(BASE_MARGIN - (1.0 - e) * 14.0))
+        else:
+            e = ease_out_back(self.anim)
+            alpha = max(0.0, min(1.0, self.anim * 1.6))
+            margin = int(round(BASE_MARGIN - (1.0 - e) * 16.0))
+        self.set_opacity(alpha)
+        Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.BOTTOM, max(4, margin))
+
+    def _tick_anim(self):
+        dt = TICK_MS / 1000.0
+        if self.hiding:
+            self.anim = max(0.0, self.anim - dt / POP_OUT_S)
+            self._apply_anim()
+            if self.anim <= 0.001:
+                self.get_application().quit()
+                return False
+            return True
+        self.anim = min(1.0, self.anim + dt / POP_IN_S)
+        self._apply_anim()
+        if self.anim >= 1.0:
+            self.anim_timer = None
+            return False
+        return True
+
+    def start_show(self):
+        self.hiding = False
+        if self.anim_timer is None:
+            self.anim_timer = GLib.timeout_add(TICK_MS, self._tick_anim)
+
+    def start_hide(self):
+        if self.hiding:
+            return
+        self.hiding = True
+        if self.anim_timer is None:
+            self.anim_timer = GLib.timeout_add(TICK_MS, self._tick_anim)
+
+    def _auto_close(self):
+        self.start_hide()
+        return False
+
+    def on_copy(self, _btn):
+        try:
+            subprocess.run(["wl-copy", "--", self.body_text], check=True, timeout=2)
+        except Exception:
+            pass
+        self.copy_btn.set_label("Copied ✓")
+        self.copy_btn.add_css_class("done")
+        GLib.timeout_add(650, self._auto_close)
+
+
+def main():
+    title = sys.argv[1] if len(sys.argv) > 1 else "Your text is copied"
+    body = sys.argv[2] if len(sys.argv) > 2 else ""
+    if not body:
+        return
+
+    app = Gtk.Application(application_id="local.flowdictate.copycard")
+
+    def on_activate(a):
+        win = CopyCardWindow(a, title, body)
+        win.present()
+
+    signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(app.quit))
+    signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(app.quit))
+    app.connect("activate", on_activate)
+    app.run([])
+
+
+if __name__ == "__main__":
+    main()

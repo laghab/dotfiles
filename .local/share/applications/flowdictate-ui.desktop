@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=FlowDictate
+Comment=History, usage stats, and settings for FlowDictate
+Exec=/home/raghav/.local/bin/flowdictate-ui
+Icon=audio-input-microphone
+Terminal=false
+Categories=Utility;Audio;
