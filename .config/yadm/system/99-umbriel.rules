@@ -1,0 +1,2 @@
+# Match CachyOS default LowLatency_RT priority for Wayland compositors (niri, kwin_wayland, noctalia)
+{ "name": "umbriel", "type": "LowLatency_RT" }

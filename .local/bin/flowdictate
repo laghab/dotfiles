@@ -71,9 +71,11 @@ DEFAULT_CONFIG = {
     "enable_cleanup": True,
     "language": "en",
     "auto_paste": True,
+    "auto_copy": False,
     "sound_enabled": True,
     "show_preview_notification": False,
     "double_tap_window_s": 0.40,
+    "tap_threshold_s": 0.28,
     "hold_threshold_s": 0.25,
     "system_prompt": (
         "You clean up raw speech-to-text transcripts so they read like crisp, typed text "
@@ -199,7 +201,14 @@ def is_pill_alive():
 
 def show_pill(mode, profile="default"):
     write_pill_state(mode, profile)
-    if os.path.exists(PILL_BIN) and not is_pill_alive():
+    if os.path.exists(PILL_PID_FILE):
+        try:
+            pid = int(open(PILL_PID_FILE).read().strip())
+            os.kill(pid, signal.SIGUSR1)
+            return
+        except (ValueError, ProcessLookupError, PermissionError, OSError):
+            pass
+    if os.path.exists(PILL_BIN):
         env = os.environ.copy()
         so = "/usr/lib/libgtk4-layer-shell.so"
         if os.path.exists(so) and so not in env.get("LD_PRELOAD", ""):
@@ -216,6 +225,12 @@ def show_pill(mode, profile="default"):
 
 def hide_pill():
     write_pill_state("hide")
+    if os.path.exists(PILL_PID_FILE):
+        try:
+            pid = int(open(PILL_PID_FILE).read().strip())
+            os.kill(pid, signal.SIGUSR1)
+        except (ValueError, ProcessLookupError, PermissionError, OSError):
+            pass
 
 
 def analyze_audio_energy(path):
@@ -319,9 +334,9 @@ def start_recording(cfg):
     )
     with open(PID_FILE, "w") as f:
         f.write(str(proc.pid))
+    # Show the pill immediately — don't block on umbriel focused-window or sound launch
+    show_pill("listening", "default")
     play_sound("start", cfg)
-    eff = resolve_app_config(cfg)
-    show_pill("listening", eff["_profile"])
     return True
 
 
@@ -463,39 +478,137 @@ def show_copy_card(text, title="Couldn't confirm the paste. Your text is copied"
         notify(title, text[:140], timeout_ms=4000)
 
 
-def copy_and_paste(text, cfg):
-    # Always copy to clipboard first so text is never lost
+def save_clipboard():
+    """Snapshot current clipboard (mime_type, bytes) so we can restore it after instant paste."""
     try:
-        subprocess.run(["wl-copy", "--", text], check=True, timeout=3)
-    except Exception as e:
-        notify("Clipboard failed", str(e), urgency="critical")
-        return
+        types_r = subprocess.run(
+            ["wl-paste", "--list-types"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        )
+        if types_r.returncode != 0:
+            return None
+        types = [t.strip() for t in (types_r.stdout or "").splitlines() if t.strip()]
+        if not types:
+            return None
+        preferred = None
+        for cand in ("text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "image/png"):
+            if cand in types:
+                preferred = cand
+                break
+        mime = preferred or types[0]
+        data_r = subprocess.run(
+            ["wl-paste", "--no-newline", "--type", mime],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        )
+        if data_r.returncode != 0:
+            return None
+        return mime, data_r.stdout
+    except Exception:
+        return None
 
-    if not cfg.get("auto_paste", True):
-        show_copy_card(text, "Your text is copied")
-        return
 
-    # If no window is focused at all, wtype would silently drop Ctrl+V — show the Copy card!
-    if not cfg.get("_app_id"):
-        show_copy_card(text, "Couldn't confirm the paste. Your text is copied")
-        return
+def restore_clipboard(snapshot):
+    try:
+        if snapshot is None:
+            subprocess.run(["wl-copy", "--clear"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5)
+        else:
+            mime, data = snapshot
+            subprocess.run(
+                ["wl-copy", "--type", mime],
+                input=data,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1.5,
+            )
+    except Exception:
+        pass
 
-    time.sleep(0.05)
-    pasted = False
+
+def send_paste_shortcut(cfg):
+    app_id = (cfg.get("_app_id") or "").lower()
+    is_terminal = cfg.get("_profile") == "raw" or any(
+        t in app_id for t in ("kitty", "foot", "alacritty", "wezterm", "ghostty", "konsole", "gnome-terminal")
+    )
+    cmd = (
+        ["wtype", "-M", "ctrl", "-M", "shift", "v", "-m", "shift", "-m", "ctrl"]
+        if is_terminal
+        else ["wtype", "-M", "ctrl", "v", "-m", "ctrl"]
+    )
     try:
         r = subprocess.run(
-            ["wtype", "-M", "ctrl", "v", "-m", "ctrl"],
+            cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=3,
         )
-        pasted = r.returncode == 0
+        return r.returncode == 0
     except Exception:
+        return False
+
+
+def copy_and_paste(text, cfg):
+    auto_copy = bool(cfg.get("auto_copy", False))
+    auto_paste = bool(cfg.get("auto_paste", True))
+
+    if auto_copy:
+        try:
+            subprocess.run(["wl-copy", "--", text], check=True, timeout=3)
+        except Exception as e:
+            notify("Clipboard failed", str(e), urgency="critical")
+            return
+
+        if not auto_paste:
+            show_copy_card(text, "Your text is copied")
+            return
+
+        # If no window is focused at all, wtype would silently drop Ctrl+V — show the Copy card!
+        if not cfg.get("_app_id"):
+            show_copy_card(text, "Couldn't confirm the paste. Your text is copied")
+            return
+
+        time.sleep(0.03)
+        pasted = send_paste_shortcut(cfg)
+
+        if not pasted:
+            show_copy_card(text, "Couldn't confirm the paste. Your text is copied")
+        elif cfg.get("show_preview_notification", False):
+            notify("Pasted", text[:140], timeout_ms=1500)
+        return
+
+    # auto_copy is False: paste immediately via a temporary clipboard swap so we don't type char-by-char.
+    if not auto_paste:
+        if cfg.get("show_preview_notification", False):
+            notify("Saved to history", text[:140], timeout_ms=1500)
+        return
+
+    if not cfg.get("_app_id"):
+        show_copy_card(text, "No active window. Text saved in history")
+        return
+
+    prev_clip = save_clipboard()
+    copied = False
+    try:
+        subprocess.run(["wl-copy", "--", text], check=True, timeout=2)
+        copied = True
+    except Exception:
+        copied = False
+
+    if copied:
+        time.sleep(0.03)
+        pasted = send_paste_shortcut(cfg)
+        # Give the target window a moment to read the clipboard before restoring it.
+        time.sleep(0.18)
+        restore_clipboard(prev_clip)
+    else:
         pasted = False
 
     if not pasted:
-        # Wispr-style floating Copy card when auto-paste fails
-        show_copy_card(text, "Couldn't confirm the paste. Your text is copied")
+        show_copy_card(text, "Couldn't confirm the paste. Saved in history")
     elif cfg.get("show_preview_notification", False):
         notify("Pasted", text[:140], timeout_ms=1500)
 
@@ -577,45 +690,18 @@ def write_ts(path, val):
 
 def cmd_press(cfg):
     now = time.time()
-    last_press = read_ts(PRESS_FILE)
     write_ts(PRESS_FILE, now)
 
     if is_recording():
-        # Pressing again while recording (hands-free) stops & transcribes
+        # Clicking again while recording (hands-free) stops & transcribes
         stop_and_process(cfg)
         return
 
-    # Double-tap within window -> lock hands-free & start immediately
-    if (now - last_press) <= cfg.get("double_tap_window_s", 0.40):
-        ensure_dirs()
-        open(LOCK_FILE, "w").close()
-        if start_recording(cfg):
-            eff = resolve_app_config(cfg)
-            show_pill("handsfree", eff["_profile"])
-        return
-
-    # First press: delay starting mic/pill slightly so accidental single taps do nothing at all
-    hold_delay = min(0.20, max(0.10, cfg.get("hold_threshold_s", 0.25) - 0.05))
-    subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "_hold_start", str(now), str(hold_delay)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-
-
-def cmd_hold_start(cfg, press_token, wait_s):
-    time.sleep(wait_s)
-    if is_recording() or os.path.exists(LOCK_FILE):
-        return
+    # Chord press (CapsLock+A): start recording IMMEDIATELY with zero delay
     try:
-        if open(PRESS_FILE).read().strip() != press_token:
-            return
-    except Exception:
-        return
-    # If released before the hold delay elapsed, it was just a single tap — do nothing!
-    if read_ts(RELEASE_FILE) >= float(press_token):
-        return
+        os.remove(LOCK_FILE)
+    except OSError:
+        pass
     start_recording(cfg)
 
 
@@ -624,10 +710,16 @@ def cmd_release(cfg):
     write_ts(RELEASE_FILE, now)
     if not is_recording():
         return
-    # If locked in hands-free mode, releasing does nothing
+    # If already locked in hands-free mode, releasing does nothing
     if os.path.exists(LOCK_FILE):
         return
-    # Hold-to-speak released -> stop & process
+    # Quick single click -> lock hands-free mode; hold -> stop & transcribe (push-to-talk)
+    held_s = now - read_ts(PRESS_FILE)
+    if held_s < cfg.get("tap_threshold_s", 0.28):
+        ensure_dirs()
+        open(LOCK_FILE, "w").close()
+        show_pill("handsfree", "default")
+        return
     stop_and_process(cfg)
 
 
@@ -647,9 +739,6 @@ def main():
         cmd_press(cfg)
     elif cmd == "release":
         cmd_release(cfg)
-    elif cmd == "_hold_start":
-        if len(sys.argv) >= 4:
-            cmd_hold_start(cfg, sys.argv[2], float(sys.argv[3]))
     elif cmd == "cancel":
         cmd_cancel(cfg)
     elif cmd == "status":

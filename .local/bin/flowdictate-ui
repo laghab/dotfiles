@@ -628,7 +628,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="card-kicker" style="margin-bottom:12px;">Behavior</div>
       <div class="toggles">
         <label class="toggle-row"><div><span>LLM Cleanup</span><small>Fix grammar, fillers &amp; homophones</small></div><input type="checkbox" id="s-cleanup"></label>
-        <label class="toggle-row"><div><span>Auto-paste (wtype)</span><small>Always copies to clipboard too</small></div><input type="checkbox" id="s-paste"></label>
+        <label class="toggle-row"><div><span>Auto-paste (wtype)</span><small>Types directly without using clipboard</small></div><input type="checkbox" id="s-paste"></label>
+        <label class="toggle-row"><div><span>Auto-copy to clipboard</span><small>Off by default — copy manually from History</small></div><input type="checkbox" id="s-copy"></label>
         <label class="toggle-row"><div><span>Chime Sounds</span><small>Subtle start / stop / error pops</small></div><input type="checkbox" id="s-sound"></label>
         <label class="toggle-row"><div><span>Preview Notification</span><small>Toast even when auto-paste succeeds</small></div><input type="checkbox" id="s-preview"></label>
       </div>
@@ -898,6 +899,7 @@ function renderSettings() {
   document.getElementById('s-double').value = c.double_tap_window_s ?? 0.4;
   document.getElementById('s-cleanup').checked = c.enable_cleanup !== false;
   document.getElementById('s-paste').checked = c.auto_paste !== false;
+  document.getElementById('s-copy').checked = !!c.auto_copy;
   document.getElementById('s-sound').checked = c.sound_enabled !== false;
   document.getElementById('s-preview').checked = !!c.show_preview_notification;
   document.getElementById('s-system-prompt').value = c.system_prompt || '';
@@ -1005,6 +1007,7 @@ document.getElementById('save-settings-btn').addEventListener('click', async () 
     double_tap_window_s: parseFloat(document.getElementById('s-double').value) || 0.4,
     enable_cleanup: document.getElementById('s-cleanup').checked,
     auto_paste: document.getElementById('s-paste').checked,
+    auto_copy: document.getElementById('s-copy').checked,
     sound_enabled: document.getElementById('s-sound').checked,
     show_preview_notification: document.getElementById('s-preview').checked,
     system_prompt: document.getElementById('s-system-prompt').value.trim(),

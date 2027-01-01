@@ -13,15 +13,17 @@ roots:
   - store: steam
     path: /home/raghav/.local/share/Steam
   - store: otherWine
-    path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/768/pfx
+    path: /home/raghav/games/AnkerGames/Games/Prefixes/236/pfx
   - store: otherWine
-    path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/317/pfx
+    path: /home/raghav/games/AnkerGames/Games/Prefixes/768/pfx
   - store: otherWine
-    path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/71/pfx
+    path: /home/raghav/games/AnkerGames/Games/Prefixes/317/pfx
   - store: otherWine
-    path: /home/raghav/Downloads/AnkerGames/Games/Prefixes/4177/pfx
+    path: /home/raghav/games/AnkerGames/Games/Prefixes/71/pfx
+  - store: otherWine
+    path: /home/raghav/games/AnkerGames/Games/Prefixes/4177/pfx
   - store: other
-    path: /home/raghav/Downloads/AnkerGames/Games
+    path: /home/raghav/games/AnkerGames/Games
 redirects: []
 backup:
   path: /home/raghav/syncthing/game-saves
@@ -90,14 +92,14 @@ customGames:
   - name: Dead Cells
     integration: override
     files:
-      - "/home/raghav/Downloads/AnkerGames/Games/Dead Cells-317/Dead Cells/save"
+      - "/home/raghav/games/AnkerGames/Games/Dead Cells-317/Dead Cells/save"
     registry: []
     installDir: []
     winePrefix: []
   - name: Slay the Spire
     integration: override
     files:
-      - "/home/raghav/Downloads/AnkerGames/Games/Slay the Spire-71/SlayTheSpire/preferences"
+      - "/home/raghav/games/AnkerGames/Games/Slay the Spire-71/SlayTheSpire/preferences"
     registry: []
     installDir: []
     winePrefix: []

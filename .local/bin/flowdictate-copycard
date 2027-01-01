@@ -44,8 +44,13 @@ def ease_in_cubic(t):
     return t * t * t
 
 CSS = b"""
-window {
+window,
+window.background {
   background: transparent;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
 }
 .card {
   background: rgba(24, 22, 19, 0.96);
@@ -53,7 +58,7 @@ window {
   border-top: 2px solid #cf8bf3;
   border-radius: 20px;
   padding: 16px 18px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  box-shadow: none;
 }
 .title {
   color: #EFEAE1;
@@ -117,7 +122,7 @@ class CopyCardWindow(Gtk.ApplicationWindow):
         provider = Gtk.CssProvider()
         provider.load_from_data(CSS)
         Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1
         )
 
         Gtk4LayerShell.init_for_window(self)

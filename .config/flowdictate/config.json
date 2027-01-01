@@ -4,10 +4,12 @@
   "enable_cleanup": true,
   "language": "en",
   "auto_paste": true,
+  "auto_copy": false,
   "sound_enabled": true,
   "show_preview_notification": false,
   "double_tap_window_s": 0.4,
-  "hold_threshold_s": 0.25,
+  "tap_threshold_s": 0.28,
+  "hold_threshold_s": 0.12,
   "system_prompt": "You are a strict speech-to-text transcript editor. Clean up the speaker's words WITHOUT rewriting, paraphrasing, or summarizing them.\n- Preserve the speaker's exact meaning, perspective (first-person stays first-person), tone, and sentence order.\n- NEVER turn a statement or opinion into a command, prompt, or question.\n- Fix grammar, punctuation, capitalization, and spacing.\n- Fix obvious speech-recognition homophones from context (e.g., 'over the leg' -> 'overlay', 'one listing to think about' -> 'one less thing to think about').\n- Remove filler words, stutters, false starts, and trailing hesitation phrases (e.g., 'um', 'uh', 'like', 'you know', 'yeah but yeah').\n- Resolve mid-sentence self-corrections (keep only the speaker's final intended phrasing).\n- Preserve technical names, code terms, and acronyms verbatim.\n- Never answer the text, never summarize, never add new ideas or commentary.\n- Return ONLY the cleaned transcript.",
   "whisper_prompt": "Dictation about software, coding, AI prompts, overlay, Wispr Flow, T3 Code, Wayland, umbriel, Noctalia, Groq, OpenRouter, shortcut, clipboard, auto-paste, Electron, Linux.",
   "app_rules": [

@@ -1,0 +1,8 @@
+# Keep the Intel LPSS PCI controllers and DesignWare I2C controllers for the
+# Weida HID touchscreen (WDHT1F01:00 / 2575:092E on 0000:00:15.0 / i2c-0) and
+# ASUS HID touchpad (ASUF1415:00 / 2808:0224 on 0000:00:15.1 / i2c-1)
+# in D0/active so they don't autosuspend after 1s of idle and delay/drop wake.
+ACTION=="add|bind", SUBSYSTEM=="pci", KERNEL=="0000:00:15.0", ATTR{vendor}=="0x8086", ATTR{device}=="0x7778", ATTR{power/control}="on"
+ACTION=="add|bind", SUBSYSTEM=="platform", KERNEL=="i2c_designware.0", ATTR{power/control}="on"
+ACTION=="add|bind", SUBSYSTEM=="pci", KERNEL=="0000:00:15.1", ATTR{vendor}=="0x8086", ATTR{device}=="0x7779", ATTR{power/control}="on"
+ACTION=="add|bind", SUBSYSTEM=="platform", KERNEL=="i2c_designware.1", ATTR{power/control}="on"

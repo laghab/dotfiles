@@ -192,10 +192,13 @@ directory = "/home/raghav/Pictures/Walls"
     interval_seconds = 2000
 
     [wallpaper.default]
-    path = "/home/raghav/Pictures/Walls/wallhaven-vp2dxl.png"
+    path = "/home/raghav/Pictures/Walls/wallhaven-w5w136.png"
 
     [wallpaper.last]
-    path = "/home/raghav/Pictures/Walls/wallhaven-vp2dxl.png"
+    path = "/home/raghav/Pictures/Walls/wallhaven-w5w136.png"
 
     [wallpaper.monitors.eDP-1]
-    path = "/home/raghav/Pictures/Walls/wallhaven-vp2dxl.png"
+    path = "/home/raghav/Pictures/Walls/wallhaven-w5w136.png"
+
+[widget.tray]
+pinned = [ "tray-icon tray app 816258-1" ]

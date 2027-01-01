@@ -37,15 +37,25 @@ AUDIO_FILE = os.path.join(STATE_DIR, "recording.wav")
 PILL_PID_FILE = os.path.join(STATE_DIR, "pill.pid")
 
 NUM_BARS = 9
-TICK_MS = 25  # ~40 fps — silky pop animations, ultra-light CPU
-POP_IN_S = 0.20
-POP_OUT_S = 0.16
+TICK_MS = 16  # ~60 fps — silky spring & split-expand animations
+POP_IN_S = 0.34
+POP_OUT_S = 0.22
 
 
-def ease_out_back(t):
-    """Smooth springy pop-in easing (0..1 -> 0..~1.04..1)."""
+def ease_out_cubic(t):
     t = max(0.0, min(1.0, t))
-    c1 = 1.45
+    return 1.0 - (1.0 - t) ** 3
+
+
+def ease_out_expo(t):
+    t = max(0.0, min(1.0, t))
+    return 1.0 if t >= 1.0 else 1.0 - (2.0 ** (-10.0 * t))
+
+
+def ease_out_back(t, overshoot=1.35):
+    """Smooth springy pop-in easing (0..1 -> 0..~1.03..1)."""
+    t = max(0.0, min(1.0, t))
+    c1 = overshoot
     c3 = c1 + 1.0
     return 1.0 + c3 * ((t - 1.0) ** 3) + c1 * ((t - 1.0) ** 2)
 
@@ -53,6 +63,11 @@ def ease_out_back(t):
 def ease_in_cubic(t):
     t = max(0.0, min(1.0, t))
     return t * t * t
+
+
+def smooth_step(edge0, edge1, x):
+    t = max(0.0, min(1.0, (x - edge0) / max(1e-6, edge1 - edge0)))
+    return t * t * (3.0 - 2.0 * t)
 
 
 def read_state():
@@ -107,11 +122,14 @@ class PillWindow(Gtk.ApplicationWindow):
         self.set_can_focus(False)
         self.set_focusable(False)
 
-        # Transparent window background via CSS
+        # Transparent window background via CSS (override user/theme window.background)
         css = Gtk.CssProvider()
-        css.load_from_data(b"window { background-color: transparent; }")
+        css.load_from_data(
+            b"window, window.background { background: transparent; background-color: transparent; "
+            b"background-image: none; border: none; box-shadow: none; }"
+        )
         Gtk.StyleContext.add_provider_for_display(
-            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1
         )
 
         # Layer shell: overlay, bottom-center, never steals keyboard focus
@@ -128,43 +146,88 @@ class PillWindow(Gtk.ApplicationWindow):
         self.phase = 0.0
         self.level = 0.0
         self.bar_heights = [0.18] * NUM_BARS
-        self.start_ts = time.time()
+        self.active_since = time.time()
         self.anim = 0.0  # 0.0 = hidden, 1.0 = fully visible
         self.hiding = False
+        self.current_w = 96.0
+        self.tick_id = None
 
         self.area = Gtk.DrawingArea()
-        self.area.set_content_width(196)
-        self.area.set_content_height(64)
+        self.area.set_content_width(210)
+        self.area.set_content_height(76)
         self.area.set_draw_func(self.on_draw)
         self.set_child(self.area)
 
-        GLib.timeout_add(TICK_MS, self.on_tick)
+        # Check initial state immediately (handles both cold launch and pre-warmed daemon mode)
+        self.on_wakeup()
+
+    def _ensure_ticking(self):
+        if self.tick_id is None:
+            self.tick_id = GLib.timeout_add(TICK_MS, self.on_tick)
+
+    def _stop_ticking(self):
+        if self.tick_id is not None:
+            GLib.source_remove(self.tick_id)
+            self.tick_id = None
+
+    def on_wakeup(self):
+        """Called on startup and on SIGUSR1 so showing the pill has near-zero latency."""
+        st = read_state()
+        mode = st.get("mode", "hide")
+        if mode != "hide":
+            was_hidden = not self.get_visible()
+            if was_hidden:
+                self.anim = 0.0
+                self.hiding = False
+                self.phase = 0.0
+                self.active_since = time.time()
+                self.current_w = 104.0 if mode == "listening" else 132.0
+            else:
+                self.hiding = False
+            self.mode = mode
+            self.profile = st.get("profile", "default") or "default"
+            self.present()
+            self.set_visible(True)
+            self._ensure_ticking()
+            self.area.queue_draw()
+        elif self.get_visible():
+            self.hiding = True
+            self._ensure_ticking()
+        return True
 
     def on_tick(self):
         st = read_state()
         mode = st.get("mode", "hide")
         dt = TICK_MS / 1000.0
 
-        # Safety auto-exit after 5 minutes so an orphan pill can never stay stuck
-        if time.time() - self.start_ts > 300:
-            self.get_application().quit()
-            return False
+        # Safety auto-hide after 5 minutes visible so an orphan pill can never stay stuck
+        if time.time() - self.active_since > 300:
+            self.hiding = True
+            mode = "hide"
 
         if mode == "hide":
             self.hiding = True
             self.anim = max(0.0, self.anim - dt / POP_OUT_S)
             self.area.queue_draw()
             if self.anim <= 0.001:
-                self.get_application().quit()
+                self.anim = 0.0
+                self.set_visible(False)
+                self.tick_id = None
                 return False
             return True
 
         # Active (or revived mid-pop-out)
+        if self.hiding:
+            self.active_since = time.time()
         self.hiding = False
         self.anim = min(1.0, self.anim + dt / POP_IN_S)
         self.mode = mode
         self.profile = st.get("profile", "default") or "default"
-        self.phase += 0.14
+        self.phase += 0.11
+
+        target_w = 132.0 if self.mode == "transcribing" else 104.0
+        # Smooth morph between listening and transcribing widths
+        self.current_w += (target_w - self.current_w) * 0.24
 
         if self.mode in ("listening", "handsfree"):
             raw_lvl = read_audio_level()
@@ -190,47 +253,60 @@ class PillWindow(Gtk.ApplicationWindow):
         if self.anim <= 0.001:
             return
 
-        # Compute pop-in / pop-out transform
-        if self.hiding:
-            e = 1.0 - ease_in_cubic(1.0 - self.anim)
-            scale = 0.78 + 0.22 * e
-            slide_y = (1.0 - e) * 14.0
-            alpha = max(0.0, min(1.0, e))
-        else:
-            e = ease_out_back(self.anim)
-            scale = 0.74 + 0.26 * e
-            slide_y = (1.0 - min(1.0, self.anim * 1.15)) * 14.0
-            alpha = max(0.0, min(1.0, self.anim * 1.6))
-
-        # Compute pill width (clean, minimal — no profile text tag)
-        if self.mode == "transcribing":
-            pill_w = 128
-        else:
-            pill_w = 96
-        pill_h = 34
+        t = self.anim
+        target_w = self.current_w
+        full_h = 34.0
         cx_win = width / 2.0
+
+        if self.hiding:
+            # Reverse collapse: shrink width to center dot and tuck down
+            e_width = 1.0 - ease_in_cubic(1.0 - t)
+            e_rise = ease_out_cubic(t)
+            pill_w = 18.0 + (target_w - 18.0) * e_width
+            pill_h = 18.0 + (full_h - 18.0) * ease_out_cubic(min(1.0, t * 1.35))
+            slide_y = (1.0 - e_rise) * 20.0
+            alpha = max(0.0, min(1.0, t * 1.4))
+            content_alpha = max(0.0, min(1.0, (t - 0.35) / 0.50))
+            split_p = 0.0
+        else:
+            # 3-phase rise -> split -> spring-expand choreography
+            # 1) Rise from below center
+            rise_p = ease_out_expo(min(1.0, t / 0.42))
+            slide_y = (1.0 - rise_p) * 26.0
+            # 2) Height blooms from a tight orb to full capsule
+            h_p = ease_out_back(max(0.0, min(1.0, (t - 0.06) / 0.50)), overshoot=1.2)
+            pill_h = 10.0 + (full_h - 10.0) * h_p
+            # 3) Width stays as a compact center orb briefly, then splits & springs outward
+            w_raw = max(0.0, min(1.0, (t - 0.16) / 0.72))
+            w_p = ease_out_back(w_raw, overshoot=1.32)
+            base_orb = min(full_h * 0.72, max(12.0, pill_h * 0.85))
+            pill_w = max(pill_h * 0.85, base_orb + (target_w - base_orb) * w_p)
+            alpha = max(0.0, min(1.0, t * 3.8))
+            content_alpha = smooth_step(0.32, 0.72, t)
+            # Symmetric glowing split halo during early expansion (0.14..0.62)
+            split_p = smooth_step(0.10, 0.34, t) * (1.0 - smooth_step(0.38, 0.68, t))
+
         cy_win = height / 2.0 + slide_y
 
-        # Render pill onto a push_group so fade opacity applies cleanly without double-alpha seams
+        # Render onto push_group so fade opacity applies cleanly without double-alpha seams
         ctx.save()
-        ctx.translate(cx_win, cy_win)
-        ctx.scale(scale, scale)
-        ctx.translate(-width / 2.0, -height / 2.0)
         ctx.push_group()
 
-        px = (width - pill_w) / 2.0
-        py = (height - pill_h) / 2.0
+        px = cx_win - pill_w / 2.0
+        py = cy_win - pill_h / 2.0
+        r_corner = pill_h / 2.0
 
-        # Subtle drop shadow
-        rounded_rect(ctx, px, py + 2, pill_w, pill_h, pill_h / 2.0)
-        ctx.set_source_rgba(0.0, 0.0, 0.0, 0.32)
+        # Subtle soft drop shadow (stays well inside 210x76 canvas so it never clips)
+        rounded_rect(ctx, px, py + 3, pill_w, pill_h, r_corner)
+        ctx.set_source_rgba(0.0, 0.0, 0.0, 0.30 * min(1.0, t * 1.4))
         ctx.fill()
 
         # Pill body (warm espresso capsule matching editorial palette)
-        rounded_rect(ctx, px, py, pill_w, pill_h, pill_h / 2.0)
+        rounded_rect(ctx, px, py, pill_w, pill_h, r_corner)
         ctx.set_source_rgba(0.08, 0.07, 0.06, 0.94)
         ctx.fill_preserve()
-        # Subtle inner border
+
+        # Subtle inner border (fades from gradient glow on birth to crisp mode border)
         if self.mode == "handsfree":
             ctx.set_source_rgba(0.655, 0.439, 0.937, 0.68)  # #a770ef
         elif self.mode == "transcribing":
@@ -240,67 +316,107 @@ class PillWindow(Gtk.ApplicationWindow):
         ctx.set_line_width(1.1)
         ctx.stroke()
 
-        cy = py + pill_h / 2.0
+        # Early-birth gradient split shimmer: two glowing halves parting symmetrically from center
+        if split_p > 0.01:
+            sep = (pill_w / 2.0) * 0.68
+            orb_r = max(3.5, pill_h * 0.24)
+            # Left glowing half (#a770ef)
+            lg = cairo.RadialGradient(cx_win - sep, cy_win, 0.5, cx_win - sep, cy_win, orb_r * 2.2)
+            lg.add_color_stop_rgba(0.0, 0.655, 0.439, 0.937, 0.65 * split_p)
+            lg.add_color_stop_rgba(1.0, 0.655, 0.439, 0.937, 0.0)
+            ctx.save()
+            rounded_rect(ctx, px, py, pill_w, pill_h, r_corner)
+            ctx.clip()
+            ctx.set_source(lg)
+            ctx.paint()
+            # Right glowing half (#fdb99b)
+            rg = cairo.RadialGradient(cx_win + sep, cy_win, 0.5, cx_win + sep, cy_win, orb_r * 2.2)
+            rg.add_color_stop_rgba(0.0, 0.992, 0.725, 0.608, 0.65 * split_p)
+            rg.add_color_stop_rgba(1.0, 0.992, 0.725, 0.608, 0.0)
+            ctx.set_source(rg)
+            ctx.paint()
+            # Center bright spark at the exact moment of splitting
+            cg = cairo.RadialGradient(cx_win, cy_win, 0.5, cx_win, cy_win, orb_r * 2.0)
+            cg.add_color_stop_rgba(0.0, 0.812, 0.545, 0.953, 0.55 * split_p)
+            cg.add_color_stop_rgba(1.0, 0.812, 0.545, 0.953, 0.0)
+            ctx.set_source(cg)
+            ctx.paint()
+            ctx.restore()
 
-        if self.mode == "transcribing":
-            # Rotating crisp arc spinner (#a770ef -> #cf8bf3 -> #fdb99b)
-            sx = px + 22
-            sr = 7.0
-            ctx.set_line_width(2.0)
-            ctx.set_source_rgba(0.937, 0.918, 0.882, 0.14)
-            ctx.arc(sx, cy, sr, 0, 2 * math.pi)
-            ctx.stroke()
-            ctx.set_line_cap(cairo.LINE_CAP_ROUND)
-            pat = cairo.LinearGradient(sx - sr, cy, sx + sr, cy)
-            pat.add_color_stop_rgba(0.0, 0.655, 0.439, 0.937, 0.98)
-            pat.add_color_stop_rgba(0.5, 0.812, 0.545, 0.953, 0.98)
-            pat.add_color_stop_rgba(1.0, 0.992, 0.725, 0.608, 0.98)
-            ctx.set_source(pat)
-            start_a = self.phase * 1.45
-            ctx.arc(sx, cy, sr, start_a, start_a + math.pi * 0.85)
-            ctx.stroke()
+        cy = cy_win
 
-            # Label
-            ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
-            ctx.set_font_size(11.5)
-            ctx.set_source_rgba(0.937, 0.918, 0.882, 0.95)
-            ctx.move_to(px + 37, cy + 4.0)
-            ctx.show_text("Refining…")
-        else:
-            # Left status dot (pulsing gently)
-            pulse = 0.72 + 0.28 * math.sin(self.phase * 1.6)
-            dx = px + 16
-            if self.mode == "handsfree":
-                ctx.set_source_rgba(0.655, 0.439, 0.937, pulse)  # #a770ef
+        # Clip contents strictly inside the morphing capsule so nothing leaks during split/expand
+        if content_alpha > 0.01:
+            ctx.save()
+            rounded_rect(ctx, px + 1, py + 1, max(1.0, pill_w - 2), max(1.0, pill_h - 2), max(0.5, r_corner - 1))
+            ctx.clip()
+
+            if self.mode == "transcribing":
+                # Rotating crisp arc spinner (#a770ef -> #cf8bf3 -> #fdb99b)
+                sx = cx_win - (target_w / 2.0) + 23
+                sr = 7.0
+                ctx.set_line_width(2.0)
+                ctx.set_source_rgba(0.937, 0.918, 0.882, 0.14 * content_alpha)
+                ctx.arc(sx, cy, sr, 0, 2 * math.pi)
+                ctx.stroke()
+                ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+                pat = cairo.LinearGradient(sx - sr, cy, sx + sr, cy)
+                pat.add_color_stop_rgba(0.0, 0.655, 0.439, 0.937, 0.98 * content_alpha)
+                pat.add_color_stop_rgba(0.5, 0.812, 0.545, 0.953, 0.98 * content_alpha)
+                pat.add_color_stop_rgba(1.0, 0.992, 0.725, 0.608, 0.98 * content_alpha)
+                ctx.set_source(pat)
+                start_a = self.phase * 1.45
+                ctx.arc(sx, cy, sr, start_a, start_a + math.pi * 0.85)
+                ctx.stroke()
+
+                # Label
+                ctx.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+                ctx.set_font_size(11.5)
+                ctx.set_source_rgba(0.937, 0.918, 0.882, 0.95 * content_alpha)
+                ctx.move_to(sx + 15, cy + 4.0)
+                ctx.show_text("Refining…")
             else:
-                ctx.set_source_rgba(0.992, 0.725, 0.608, pulse)  # #fdb99b
-            ctx.arc(dx, cy, 3.2, 0, 2 * math.pi)
-            ctx.fill()
-
-            # Live waveform bars (#a770ef -> #cf8bf3 -> #fdb99b)
-            bars_x = px + 28
-            bar_w = 2.6
-            gap = 3.2
-            max_h = 18.0
-            ctx.set_line_cap(cairo.LINE_CAP_ROUND)
-            for i, h_norm in enumerate(self.bar_heights):
-                bh = max(3.5, h_norm * max_h)
-                bx = bars_x + i * (bar_w + gap)
-                by = cy - bh / 2.0
-                t = i / max(1, NUM_BARS - 1)
-                if t < 0.5:
-                    u = t * 2.0
-                    r = 0.655 + (0.812 - 0.655) * u
-                    g = 0.439 + (0.545 - 0.439) * u
-                    b = 0.937 + (0.953 - 0.937) * u
+                # Left status dot (pulsing gently)
+                pulse = 0.72 + 0.28 * math.sin(self.phase * 1.6)
+                dx = cx_win - (target_w / 2.0) + 18
+                if self.mode == "handsfree":
+                    ctx.set_source_rgba(0.655, 0.439, 0.937, pulse * content_alpha)  # #a770ef
                 else:
-                    u = (t - 0.5) * 2.0
-                    r = 0.812 + (0.992 - 0.812) * u
-                    g = 0.545 + (0.725 - 0.545) * u
-                    b = 0.953 + (0.608 - 0.953) * u
-                rounded_rect(ctx, bx, by, bar_w, bh, bar_w / 2.0)
-                ctx.set_source_rgba(r, g, b, 0.78 + 0.22 * h_norm)
+                    ctx.set_source_rgba(0.992, 0.725, 0.608, pulse * content_alpha)  # #fdb99b
+                ctx.arc(dx, cy, 3.2, 0, 2 * math.pi)
                 ctx.fill()
+
+                # Live waveform bars fanning out from center (#a770ef -> #cf8bf3 -> #fdb99b)
+                bar_w = 2.6
+                gap = 3.4
+                max_h = 18.0
+                total_bars_w = NUM_BARS * bar_w + (NUM_BARS - 1) * gap
+                bars_center_x = cx_win + 6.0
+                mid = (NUM_BARS - 1) / 2.0
+                spread = 1.0 if self.hiding else ease_out_back(max(0.0, min(1.0, (t - 0.24) / 0.56)), overshoot=1.18)
+                for i, h_norm in enumerate(self.bar_heights):
+                    dist_norm = abs(i - mid) / max(1.0, mid)
+                    bar_a = content_alpha * smooth_step(dist_norm * 0.25, dist_norm * 0.25 + 0.45, spread)
+                    bh = max(3.5, h_norm * max_h * (0.4 + 0.6 * spread))
+                    offset_from_center = (i - mid) * (bar_w + gap)
+                    bx = bars_center_x + offset_from_center * spread - bar_w / 2.0
+                    by = cy - bh / 2.0
+                    u_tot = i / max(1, NUM_BARS - 1)
+                    if u_tot < 0.5:
+                        u = u_tot * 2.0
+                        r = 0.655 + (0.812 - 0.655) * u
+                        g = 0.439 + (0.545 - 0.439) * u
+                        b = 0.937 + (0.953 - 0.937) * u
+                    else:
+                        u = (u_tot - 0.5) * 2.0
+                        r = 0.812 + (0.992 - 0.812) * u
+                        g = 0.545 + (0.725 - 0.545) * u
+                        b = 0.953 + (0.608 - 0.953) * u
+                    rounded_rect(ctx, bx, by, bar_w, bh, bar_w / 2.0)
+                    ctx.set_source_rgba(r, g, b, (0.78 + 0.22 * h_norm) * bar_a)
+                    ctx.fill()
+
+            ctx.restore()
 
         ctx.pop_group_to_source()
         ctx.paint_with_alpha(alpha)
@@ -313,16 +429,25 @@ def main():
         f.write(str(os.getpid()))
 
     app = Gtk.Application(application_id="local.flowdictate.pill")
+    win_ref = {}
 
     def on_activate(a):
+        a.hold()
         win = PillWindow(a)
-        win.present()
+        win_ref["win"] = win
 
     def _quit(*_):
         GLib.idle_add(app.quit)
 
+    def _wakeup(*_):
+        w = win_ref.get("win")
+        if w is not None:
+            w.on_wakeup()
+        return True
+
     signal.signal(signal.SIGTERM, _quit)
     signal.signal(signal.SIGINT, _quit)
+    GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGUSR1, _wakeup)
 
     app.connect("activate", on_activate)
     try:

@@ -150,13 +150,8 @@ blur_popups = true
 "Mod+Shift+Slash" = { action = "cheatsheet-toggle", allow_when_inhibited = true, repeat = false }
 
 # Apps
-"Mod+Return"       = { action = "spawn kitty", repeat = false }
-"Mod+B"            = { action = "spawn brave-origin", repeat = false }
-"Mod+D"            = { action = "spawn vicinae toggle", repeat = false }
 "Mod+Space"        = { action = "spawn noctalia msg panel-toggle launcher", repeat = false }
 "Mod+V"            = { action = "spawn noctalia msg panel-toggle clipboard", repeat = false }
-"Mod+N"            = { action = "spawn zeditor", repeat = false }
-"Mod+E"            = { action = "spawn luciole", repeat = false }
 "Mod+Shift+X"      = { action = "spawn sh -c \"$HOME/.local/bin/eject-drives\"", repeat = false }
 "Mod+Shift+Return" = { action = "spawn noctalia msg panel-toggle wallpaper", repeat = false }
 "Mod+Shift+W"      = { action = "spawn noctalia msg wallpaper-next", repeat = false }
@@ -165,7 +160,15 @@ blur_popups = true
 "Mod+P"            = { action = "spawn noctalia msg power-cycle", repeat = false }
 "XF86PowerOff"     = { action = "spawn noctalia msg panel-toggle session", allow_when_locked = true, repeat = false }
 "Mod+Alt+L"        = { action = "spawn noctalia msg session lock", allow_when_inhibited = true, repeat = false }
-"Ctrl+Alt+Space"   = { action = "spawn /home/raghav/.local/bin/flowdictate press", release = "spawn /home/raghav/.local/bin/flowdictate release", repeat = false }
+# CapsLock layer (mapped via Hyper in keyd /etc/keyd/default.conf — zero app conflicts)
+"Mod+Ctrl+Alt+Shift+A"      = { action = "spawn /home/raghav/.local/bin/flowdictate press", release = "spawn /home/raghav/.local/bin/flowdictate release", repeat = false }
+"Mod+Ctrl+Alt+Shift+D"      = { action = "spawn vicinae toggle", repeat = false }
+"Mod+Ctrl+Alt+Shift+T"      = { action = "scratchpad-toggle", repeat = false }
+"Mod+Ctrl+Alt+Shift+Y"      = { action = "window-toggle-scratchpad", repeat = false }
+"Mod+Ctrl+Alt+Shift+Return" = { action = "spawn kitty", repeat = false }
+"Mod+Ctrl+Alt+Shift+B"      = { action = "spawn brave-origin", repeat = false }
+"Mod+Ctrl+Alt+Shift+N"      = { action = "spawn zeditor", repeat = false }
+"Mod+Ctrl+Alt+Shift+E"      = { action = "spawn luciole", repeat = false }
 
 # Media and brightness keys
 "XF86AudioRaiseVolume"  = { action = "spawn wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 0.05+", allow_when_locked = true }
@@ -262,16 +265,13 @@ blur_popups = true
 "Mod+Shift+P"     = { action = "window-toggle-pinned", repeat = false }
 "Mod+W"           = { action = "column-toggle-tabbed", repeat = false }
 
-# Screenshots (clipboard + preview with optional Save to ~/Pictures/Screenshots; Mod+Shift+S saves directly)
-"Mod+S"       = { action = "spawn noctalia msg screenshot-region --no-save-to-file --copy-to-clipboard --no-confirm-region --annotate --directory /home/raghav/Pictures/Screenshots", repeat = false }
-"Mod+Shift+S" = { action = "spawn noctalia msg screenshot-region --save-to-file --copy-to-clipboard --no-confirm-region --directory /home/raghav/Pictures/Screenshots", repeat = false }
-"Print"       = { action = "spawn noctalia msg screenshot-region --no-save-to-file --copy-to-clipboard --no-confirm-region --annotate --directory /home/raghav/Pictures/Screenshots", repeat = false }
-"Ctrl+Print"  = { action = "spawn noctalia msg screenshot-fullscreen --no-save-to-file --copy-to-clipboard --annotate --directory /home/raghav/Pictures/Screenshots", repeat = false }
-"Alt+Print"   = { action = "spawn noctalia msg screenshot-window --no-save-to-file --copy-to-clipboard --annotate --directory /home/raghav/Pictures/Screenshots", repeat = false }
+# Screenshots (auto-copied straight to clipboard; use `noctalia msg annotate` if you want the editor)
+"Print"       = { action = "spawn noctalia msg screenshot-region --no-save-to-file --copy-to-clipboard --no-confirm-region --no-annotate --directory /home/raghav/Pictures/Screenshots", repeat = false }
+"Ctrl+Print"  = { action = "spawn noctalia msg screenshot-fullscreen --no-save-to-file --copy-to-clipboard --no-annotate --directory /home/raghav/Pictures/Screenshots", repeat = false }
+"Alt+Print"   = { action = "spawn noctalia msg screenshot-window --no-save-to-file --copy-to-clipboard --no-annotate --directory /home/raghav/Pictures/Screenshots", repeat = false }
 
 # Session & Power
-"Mod+Shift+E"  = { action = "session-quit", allow_when_inhibited = true, repeat = false }
-"Mod+Alt+P"        = { action = "dpms-off", repeat = false }
+"Mod+Shift+E"      = { action = "session-quit", allow_when_inhibited = true, repeat = false }
 "Mod+Shift+Period" = { action = "dpms-off", repeat = false }
 "Ctrl+Shift+2" = { action = "spawn gdbus call --session --dest com.t3tools.T3Code.SnapShot --object-path /com/t3tools/SnapShot --method com.t3tools.SnapShot.Capture", repeat = false }
 
